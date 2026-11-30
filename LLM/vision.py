@@ -9,7 +9,7 @@ from PIL import Image
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    __package__ = "llm"
+    __package__ = "LLM"
 
 from .utils.client import create_client, error_message, read_settings
 

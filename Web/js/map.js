@@ -747,7 +747,7 @@ async function initialize() {
 }
 
 background = new Image(); background.src = './assets/city-map.png'; background.onload = schedule;
-background.onerror = () => { $('loading').textContent = '无法读取城区底图，请保留完整的 web 文件夹。'; };
+background.onerror = () => { $('loading').textContent = '无法读取城区底图，请保留完整的 Web 文件夹。'; };
 window.liveMap = {
   setPursuit,
   followPursuit() { pursuitFollowing = true; pursuitLocated = false; if (pursuitSnapshot) setPursuit(pursuitSnapshot); },

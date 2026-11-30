@@ -10,7 +10,7 @@ import traceback
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    __package__ = "web.utils"
+    __package__ = "Web.utils"
 
 _targets = {}
 _tick_handle = None

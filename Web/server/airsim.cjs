@@ -42,7 +42,7 @@ module.exports = class AirsimController {
 
   startBridge() {
     if (this.closed || this.bridge || Date.now() < this.nextBridgeStart) return;
-    const child = this.spawnProcess('python', ['-u', path.join(this.root, 'web', 'utils', 'airsim_bridge.py')], {
+    const child = this.spawnProcess('python', ['-u', path.join(this.root, 'Web', 'utils', 'airsim_bridge.py')], {
       cwd: this.root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
       env: {...process.env, PYTHONIOENCODING: 'utf-8'}
     });

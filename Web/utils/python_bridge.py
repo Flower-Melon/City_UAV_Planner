@@ -28,7 +28,7 @@ def person_action_lock(person_id):
 
 def get_backend():
     """读取网页选择的模型后端，不向浏览器返回密钥。"""
-    from llm.utils.client import read_settings
+    from LLM.utils.client import read_settings
 
     settings = read_settings()
     backend = settings.get("LLM_BACKEND", "openai").strip().lower()
@@ -46,7 +46,7 @@ def get_backend():
 def set_backend(backend):
     """保存网页选择的模型后端。"""
     from dotenv import set_key
-    from llm.utils.client import ENV_PATH, read_settings
+    from LLM.utils.client import ENV_PATH, read_settings
 
     if backend not in ("openai", "ollama"):
         raise ValueError("backend 仅支持 openai 或 ollama")
@@ -54,7 +54,7 @@ def set_backend(backend):
         raise ValueError("启动环境中的 LLM_BACKEND 正在覆盖配置，请先移除该环境变量再切换。")
     settings = read_settings()
     if backend == "openai" and not settings.get("OPENAI_API_KEY", "").strip():
-        raise ValueError("请先在 llm/.env 填写 OPENAI_API_KEY，再切换云端模型。")
+        raise ValueError("请先在 LLM/.env 填写 OPENAI_API_KEY，再切换云端模型。")
     prefix = "OLLAMA" if backend == "ollama" else "OPENAI"
     if f"{prefix}_MODEL" in settings and not settings[f"{prefix}_MODEL"].strip():
         raise ValueError(f"{prefix}_MODEL 不能为空")
@@ -95,8 +95,8 @@ class PythonBridge:
             return set_backend(request["backend"]) if "backend" in request else get_backend()
         if operation == "mission_briefing":
             if self.briefing is None:
-                from llm.mission_briefing import MissionBriefing
-                from llm.utils.client import create_client
+                from LLM.mission_briefing import MissionBriefing
+                from LLM.utils.client import create_client
 
                 client, model = create_client(timeout=40, max_retries=0)
                 try:
@@ -107,7 +107,7 @@ class PythonBridge:
             return self.briefing.summarize(request["current"], request["events"], request["trigger_ids"],
                                            request.get("previous_update"))
         if operation == "traffic_start":
-            from web.utils.traffic_pipeline import start_session
+            from Web.utils.traffic_pipeline import start_session
 
             if self.traffic is not None:
                 raise RuntimeError("该通道已有车辆测速会话")
@@ -122,12 +122,12 @@ class PythonBridge:
         if operation == "traffic_step":
             if self.traffic is None:
                 raise RuntimeError("车辆测速会话尚未启动")
-            from web.utils.traffic_pipeline import step_session
+            from Web.utils.traffic_pipeline import step_session
             return step_session(self.traffic)
         if operation == "traffic_stop":
             if self.traffic is not None:
                 session, self.traffic = self.traffic, None
-                from web.utils.traffic_pipeline import close_session
+                from Web.utils.traffic_pipeline import close_session
                 close_session(session)
             return {'stopped': True}
         if operation == "track_vehicle":
@@ -165,9 +165,9 @@ class PythonBridge:
                 handler.close()
         if operation == "plan":
             if self.planner is None:
-                from llm.utils.catalog import ZoneCatalog
-                from llm.utils.client import create_client
-                from llm.planner import Planner
+                from LLM.utils.catalog import ZoneCatalog
+                from LLM.utils.client import create_client
+                from LLM.planner import Planner
                 client, model = create_client()
                 try:
                     planner = Planner(client, model, ZoneCatalog())
@@ -193,7 +193,7 @@ class PythonBridge:
             return {"reset": True}
         if operation == "respond_armed_person":
             from UAV.API.respond_armed_person import respond_armed_person
-            from web.utils.people_state import get_person_state
+            from Web.utils.people_state import get_person_state
             if "drone_id" in request:
                 raise ValueError("网页处置不接受drone_id，必须自动选择空闲机")
             flight = request.get("flight")
@@ -348,7 +348,7 @@ class PythonBridge:
                 handler.close()
             return {"completed": True, "capture_directory": capture_directory, "drone_id": drone_id}
         if operation == "person_identity":
-            from web.utils.people_state import get_person_state
+            from Web.utils.people_state import get_person_state
 
             person_id = request.get("person_id")
             if not isinstance(person_id, str) or not re.fullmatch(r"(patient|armed_person)_[0-9]+", person_id):
@@ -357,7 +357,7 @@ class PythonBridge:
             return {"person_id": person["person_id"], "zone_id": person["zone_id"],
                     "kind": person["kind"], "target_position": person["position_m"]}
         if operation == "vision_warmup":
-            from web.utils.vision_pipeline import SearchVisionPipeline
+            from Web.utils.vision_pipeline import SearchVisionPipeline
             if self.vision is None:
                 self.vision = SearchVisionPipeline()
             self.vision.warmup()
@@ -376,9 +376,9 @@ class PythonBridge:
                     or path.suffix.lower() not in (".jpg", ".jpeg", ".png")):
                 raise ValueError("仅允许分析output/编号/search/capture目录内的巡查图片")
             if operation in ("locate_patient", "locate_target"):
-                from web.utils.vision_pipeline import locate_target
+                from Web.utils.vision_pipeline import locate_target
                 return {"target_position": locate_target(path, request.get("bbox"))}
-            from web.utils.vision_pipeline import SearchVisionPipeline
+            from Web.utils.vision_pipeline import SearchVisionPipeline
             if self.vision is None:
                 self.vision = SearchVisionPipeline()
             frame = request.get("frame")
@@ -482,7 +482,7 @@ class PythonBridge:
                         message = f"Python无法导入模块 {error.name}，请检查目录大小写及当前Python环境的依赖。"
                     elif operation in ("plan", "vision", "vision_warmup", "mission_briefing"):
                         try:
-                            from llm.utils.client import error_message
+                            from LLM.utils.client import error_message
                             message = error_message(error)
                         except ImportError:
                             # 错误格式化依赖缺失时仍返回原始错误，不能再次异常导致进程退出。
@@ -501,7 +501,7 @@ class PythonBridge:
             self.briefing.client.close()
             self.briefing = None
         if self.traffic is not None:
-            from web.utils.traffic_pipeline import close_session
+            from Web.utils.traffic_pipeline import close_session
             close_session(self.traffic)
             self.traffic = None
         if self.vision is not None:

@@ -16,7 +16,7 @@ def read_settings():
     return {**dotenv_values(ENV_PATH), **os.environ}
 
 
-# 读取 llm/.env 与环境变量，创建基础 OpenAI SDK 客户端。
+# 读取 LLM/.env 与环境变量，创建基础 OpenAI SDK 客户端。
 # 输入为超时和重试配置；返回客户端、模型名，已有环境变量优先。
 def create_client(*, timeout=60.0, max_retries=1, vision=False):
     from openai import OpenAI
@@ -39,7 +39,7 @@ def create_client(*, timeout=60.0, max_retries=1, vision=False):
     if backend != "openai":
         raise ValueError("LLM_BACKEND 仅支持 openai 或 ollama")
     if not settings.get("OPENAI_API_KEY", "").strip():
-        raise ValueError("请先在 llm/.env 填写 OPENAI_API_KEY（也支持已有环境变量）")
+        raise ValueError("请先在 LLM/.env 填写 OPENAI_API_KEY（也支持已有环境变量）")
     model = settings.get("OPENAI_MODEL", "gpt-4.1-mini").strip()
     if vision:
         model = settings.get("OPENAI_VISION_MODEL", "").strip() or model

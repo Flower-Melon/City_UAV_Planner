@@ -21,13 +21,13 @@ const identity = createHash('sha256').update('city-uav-viewer:' + (process.platf
 const viewerHeader = 'x-city-uav-viewer';
 const revisionHeader = 'x-city-uav-revision';
 const revisionHash = createHash('sha256');
-for (const relative of ['web/serve.cjs', 'web/server/llm.cjs', 'web/server/python.cjs', 'web/js/flight-settings.js',
-  'web/server/mission-feed.cjs', 'web/server/briefing-history.cjs', 'llm/mission_briefing.py', 'llm/prompts/mission_briefing.txt',
-  'web/server/airsim.cjs',
-  'web/server/abnormal.cjs', 'UAV/API/track_vehicle.py', 'UAV/runtime/flight_control.py',
+for (const relative of ['Web/serve.cjs', 'Web/server/llm.cjs', 'Web/server/python.cjs', 'Web/js/flight-settings.js',
+  'Web/server/mission-feed.cjs', 'Web/server/briefing-history.cjs', 'LLM/mission_briefing.py', 'LLM/prompts/mission_briefing.txt',
+  'Web/server/airsim.cjs',
+  'Web/server/abnormal.cjs', 'UAV/API/track_vehicle.py', 'UAV/runtime/flight_control.py',
   'UAV/runtime/pursuit_camera.py', 'Scene/vehicle/escape_vehicle.py',
-  'web/utils/python_bridge.py', 'web/utils/traffic_pipeline.py', 'web/utils/vision_pipeline.py',
-  'llm/vision.py', 'llm/prompts/search_vision.txt', 'Model/yolov26/predict.py', 'UAV/API/search_area.py',
+  'Web/utils/python_bridge.py', 'Web/utils/traffic_pipeline.py', 'Web/utils/vision_pipeline.py',
+  'LLM/vision.py', 'LLM/prompts/search_vision.txt', 'Model/yolov26/predict.py', 'UAV/API/search_area.py',
   'UAV/API/reset_uav.py'])
   revisionHash.update(relative).update(fs.readFileSync(path.join(root, relative)));
 const revision = revisionHash.digest('hex');
@@ -52,9 +52,10 @@ const server = http.createServer((request, response) => {
     if (pathname === '/') {
       response.writeHead(302, {Location: '/web/index.html'}); response.end(); return;
     }
-    const filename = path.resolve(root, '.' + pathname);
+    const staticPath = pathname.replace(/^\/web\//, '/Web/');
+    const filename = path.resolve(root, '.' + staticPath);
     const relative = path.relative(root, filename).split(path.sep).join('/');
-    if (!/^(web|Map)\//.test(relative) && relative !== 'README.md') {
+    if (!/^(Web|Map)\//.test(relative) && relative !== 'README.md') {
       response.writeHead(404); response.end('Not found'); return;
     }
     const contentType = types[path.extname(filename)];
@@ -100,7 +101,7 @@ function listen(port) {
       if (error.code !== 'EADDRINUSE') throw error;
       const existing = await isExistingViewer(port);
       if (existing === 'outdated') {
-        console.error(`旧版网页服务仍在运行：${url}\n请先停止旧服务，再重新运行 node web/serve.cjs；直接重复启动不会加载后端代码修改。`);
+        console.error(`旧版网页服务仍在运行：${url}\n请先停止旧服务，再重新运行 node Web/serve.cjs；直接重复启动不会加载后端代码修改。`);
         process.exitCode = 1; return;
       }
       if (existing === 'current') { console.log(`已在运行：${url}`); open(url); return; }

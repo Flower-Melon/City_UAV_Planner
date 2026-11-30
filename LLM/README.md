@@ -1,6 +1,6 @@
-# llm 功能说明
+# LLM 功能说明
 
-`planner.py` 通过 `Planner` 生成区域搜索计划，`vision.py` 通过 `VisionAnalyzer` 判断图片中的异常意图，`mission_briefing.py` 通过 `MissionBriefing` 根据执行日志生成实时战报。`utils/` 提供模型连接和地图查询，`prompts/` 保存判断规则。网页流程编排和图片标注由 `web/` 负责。
+`planner.py` 通过 `Planner` 生成区域搜索计划，`vision.py` 通过 `VisionAnalyzer` 判断图片中的异常意图，`mission_briefing.py` 通过 `MissionBriefing` 根据执行日志生成实时战报。`utils/` 提供模型连接和地图查询，`prompts/` 保存判断规则。网页流程编排和图片标注由 `Web/` 负责。
 
 ## 1 主要接口
 
@@ -18,8 +18,8 @@
 
 规划分为两个阶段，合计最多调用模型 5 次：
 
-- 查询阶段使用 `llm/prompts/query_map.txt`，发送任务、地图目录摘要、无人机状态和查询工具定义。一次响应可提交多个必要查询；信息不足时返回 `question`，查询失败时仍在本阶段修正或澄清。
-- 全部查询成功后，任务阶段使用 `llm/prompts/search_area.txt`，只发送任务、历史条件、成功查询结果、必需目标 ID 和无人机状态。
+- 查询阶段使用 `LLM/prompts/query_map.txt`，发送任务、地图目录摘要、无人机状态和查询工具定义。一次响应可提交多个必要查询；信息不足时返回 `question`，查询失败时仍在本阶段修正或澄清。
+- 全部查询成功后，任务阶段使用 `LLM/prompts/search_area.txt`，只发送任务、历史条件、成功查询结果、必需目标 ID 和无人机状态。
 
 区域目录固定读取 `Map/zones/zone_catalog.json`，按当前任务筛选后发送给模型；区域确认和空间查询由 `ZoneCatalog` 完成。
 
@@ -61,9 +61,9 @@
 入参样例与调用：
 
 ```python
-from llm.utils.catalog import ZoneCatalog
-from llm.utils.client import create_client
-from llm.planner import Planner
+from LLM.utils.catalog import ZoneCatalog
+from LLM.utils.client import create_client
+from LLM.planner import Planner
 
 fleet = [
     {"name": "UAV_01", "available": True, "position_m": None},
@@ -102,7 +102,7 @@ with client:
 | `client` | 模型客户端或 `None` | 默认 `None`，自动读取配置创建客户端 |
 | `model` | `str` 或 `None` | 默认读取视觉模型配置；传入外部 `client` 时必须指定模型名称 |
 
-提示词固定读取 `llm/prompts/search_vision.txt`。
+提示词固定读取 `LLM/prompts/search_vision.txt`。
 
 再调用 `analyzer(image_path, context=None)`：
 
@@ -120,7 +120,7 @@ with client:
 入参样例与调用：
 
 ```python
-from llm.vision import VisionAnalyzer
+from LLM.vision import VisionAnalyzer
 
 analyzer = VisionAnalyzer()
 try:
@@ -135,7 +135,7 @@ finally:
 {"status": "armed_person", "description": "俯视图可见右手握持带刀柄的细长刀状物并呈举起姿态。"}
 ```
 
-单独运行 `python llm/vision.py` 时，只将意图识别结果保存到项目根目录下的 `output/temp/analysis.json`。
+单独运行 `python LLM/vision.py` 时，只将意图识别结果保存到项目根目录下的 `output/temp/analysis.json`。
 
 ### 1.3 mission_briefing
 
@@ -149,7 +149,7 @@ finally:
 
 | 入参 | 类型 | 含义 |
 |---|---|---|
-| `target` | `ZoneQuery` | 查询条件对象，从 `llm.utils.catalog` 导入，主要字段见下表 |
+| `target` | `ZoneQuery` | 查询条件对象，从 `LLM.utils.catalog` 导入，主要字段见下表 |
 | `fleet` | `list[dict]` 或 `None` | 默认 `None`；以无人机为参照时提供，每架只需 `name` 和 `position_m`（UE 世界坐标 `[x, y, z]`，单位米） |
 
 `ZoneQuery` 的主要字段：
@@ -174,7 +174,7 @@ finally:
 入参样例与调用：
 
 ```python
-from llm.utils.catalog import ZoneCatalog, ZoneQuery
+from LLM.utils.catalog import ZoneCatalog, ZoneQuery
 
 result = ZoneCatalog().query(ZoneQuery(name="第一学校"))
 ```
@@ -203,14 +203,14 @@ result = ZoneCatalog().query(ZoneQuery(name="第一学校"))
 入参样例与调用：
 
 ```python
-from llm.utils.client import create_client
+from LLM.utils.client import create_client
 
 client, model = create_client(timeout=60.0, max_retries=1)
 ```
 
 ## 3 配置文件
 
-配置读取 `llm/.env`，已有环境变量优先。
+配置读取 `LLM/.env`，已有环境变量优先。
 
 | 配置项 | 含义 |
 |---|---|

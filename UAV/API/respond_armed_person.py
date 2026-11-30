@@ -14,7 +14,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     __package__ = "UAV.API"
 
-from web.utils.people_state import get_person_state
+from Web.utils.people_state import get_person_state
 from .fly_to_point import _world_position
 from ..runtime.airsim_client import AirSimClient
 from ..runtime.airsim_state import WorldFrame, vehicle_name, editor_log, _run_ue_json

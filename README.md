@@ -22,14 +22,14 @@
 │  ├─ armed_person/           持刀人员生成
 │  ├─ patient/                病人生成
 │  └─ probe/                  交通探头过车记录查询
-├─ llm/
+├─ LLM/
 │  ├─ __init__.py             Python 包入口
 │  ├─ .env                    本地模型配置
 │  ├─ planner.py              自然语言任务规划
 │  ├─ vision.py               图片分析
 │  ├─ prompts/                规划与视觉提示词
 │  └─ utils/                  模型连接与地图查询
-├─ web/
+├─ Web/
 │  ├─ index.html              网页入口
 │  ├─ serve.cjs               网页服务入口
 │  ├─ js/                     浏览器脚本
@@ -48,9 +48,9 @@
 4. 一定要注意功能的解耦，严禁一个文件近千行来完成一个完备的流程，必须进行功能的拆分
 5. 此说明文档的内容严禁使用`AI`覆写，最好可以手写
 
-## 1 可视化`web`
+## 1 可视化`Web`
 
-网页服务需要 Node.js。执行无人机任务前，先启动 AirSim 仿真，并在 `llm/.env` 中填写模型配置。
+网页服务需要 Node.js。执行无人机任务前，先启动 AirSim 仿真，并在 `LLM/.env` 中填写模型配置。
 
 在项目根目录安装统一的 Python 依赖，首次配置可运行：
 
@@ -61,10 +61,10 @@ python -m pip install -r requirements.txt
 在项目根目录运行：
 
 ```powershell
-node web/serve.cjs
+node Web/serve.cjs
 ```
 
-具体文件分工见[web/README.md](web/README.md)。
+具体文件分工见[Web/README.md](Web/README.md)。
 
 ## 2 无人机功能函数库`UAV`
 
@@ -93,11 +93,11 @@ python Map/zones/generate_catalog.py
 
 具体细节见[Map/README.md](Map/README.md)。
 
-## 4 大模型`llm`
+## 4 大模型`LLM`
 
-`planner.py` 将自然语言任务转换为区域搜索指令，`vision.py` 分析本地巡查图片。`utils/` 提供模型连接和地图查询，`prompts/` 保存提示词，模型配置位于 `llm/.env`。
+`planner.py` 将自然语言任务转换为区域搜索指令，`vision.py` 分析本地巡查图片。`utils/` 提供模型连接和地图查询，`prompts/` 保存提示词，模型配置位于 `LLM/.env`。
 
-具体细节参见[llm/README.md](llm/README.md)。
+具体细节参见[LLM/README.md](LLM/README.md)。
 
 ## 5 仿真场景`Scene`
 

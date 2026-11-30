@@ -211,7 +211,7 @@ class SearchVisionPipeline:
 
     def _get_analyzer(self):
         if self.analyzer is None:
-            from llm.vision import VisionAnalyzer
+            from LLM.vision import VisionAnalyzer
 
             self.analyzer = VisionAnalyzer()
         return self.analyzer
@@ -272,7 +272,7 @@ class SearchVisionPipeline:
                         **boxes[index - 1],
                     })
             except Exception as error:
-                from llm.utils.client import error_message
+                from LLM.utils.client import error_message
 
                 message = error_message(error)
                 record.update(status="error", error=message)
