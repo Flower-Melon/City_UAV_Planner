@@ -21,13 +21,16 @@ const identity = createHash('sha256').update('city-uav-viewer:' + (process.platf
 const viewerHeader = 'x-city-uav-viewer';
 const revisionHeader = 'x-city-uav-revision';
 const revisionHash = createHash('sha256');
-for (const relative of ['Web/serve.cjs', 'Web/server/llm.cjs', 'Web/server/python.cjs', 'Web/js/flight-settings.js',
-  'Web/server/mission-feed.cjs', 'Web/server/briefing-history.cjs', 'LLM/mission_briefing.py', 'LLM/prompts/mission_briefing.txt',
+for (const relative of ['Web/serve.cjs', 'Web/server/llm.cjs',
+  'Web/server/python.cjs', 'Web/js/airsim.js',
+  'Web/server/briefing.cjs', 'LLM/briefing.py', 'LLM/prompts/mission_briefing.txt',
   'Web/server/airsim.cjs',
   'Web/server/abnormal.cjs', 'UAV/API/track_vehicle.py', 'UAV/runtime/flight_control.py',
   'UAV/runtime/pursuit_camera.py', 'Scene/vehicle/escape_vehicle.py',
   'Web/utils/python_bridge.py', 'Web/utils/traffic_pipeline.py', 'Web/utils/vision_pipeline.py',
-  'LLM/vision.py', 'LLM/prompts/search_vision.txt', 'Model/yolov26/predict.py', 'UAV/API/search_area.py',
+  'LLM/planner.py', 'LLM/utils/catalog.py', 'LLM/prompts/query_map.txt', 'LLM/prompts/search_area.txt',
+  'LLM/vision.py', 'LLM/prompts/search_vision.txt',
+  'Model/yolov26/predict.py', 'UAV/API/search_area.py', 'UAV/utils/plan_search_path.py',
   'UAV/API/reset_uav.py'])
   revisionHash.update(relative).update(fs.readFileSync(path.join(root, relative)));
 const revision = revisionHash.digest('hex');

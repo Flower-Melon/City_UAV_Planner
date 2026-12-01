@@ -1,9 +1,198 @@
 'use strict';
 
-const {randomUUID} = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const BriefingHistory = require('./briefing-history.cjs');
+const {randomUUID} = require('node:crypto');
+
+const sessionName = /^[a-f0-9]{32}$/;
+const numberedMissionName = /^[0-9]{6,}$/;
+const missionDirectory = /^(?:[0-9]{6,}|[a-f0-9]{12})$/;
+const zoneDirectoryName = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+function missionDirectoryName(id) {
+  if (typeof id !== 'string') return null;
+  if (sessionName.test(id)) return id.slice(0, 12);
+  return numberedMissionName.test(id) ? id : null;
+}
+
+function archivedMissionId(directory) {
+  if (!fs.lstatSync(directory, {throwIfNoEntry: false})?.isDirectory()) return null;
+  try {
+    const {mission_id: id} = JSON.parse(fs.readFileSync(path.join(directory, 'mission.json'), 'utf8')) ?? {};
+    if (missionDirectoryName(id) === path.basename(directory)) return id;
+  } catch (error) {
+    if (!['ENOENT', 'EISDIR'].includes(error.code) && !(error instanceof SyntaxError)) throw error;
+  }
+  return null;
+}
+
+function createMissionDirectory(root) {
+  const output = path.join(root, 'output');
+  fs.mkdirSync(output, {recursive: true});
+  const last = entries(output).filter(entry => entry.isDirectory() && /^\d+$/.test(entry.name) &&
+    (entry.name.length !== 12 || !sessionName.test(archivedMissionId(path.join(output, entry.name)))))
+    .reduce((max, entry) => BigInt(entry.name) > max ? BigInt(entry.name) : max, 0n);
+  for (let number = last + 1n; ; number++) {
+    const mission_id = String(number).padStart(6, '0');
+    const output_directory = path.join('output', mission_id);
+    try {
+      fs.mkdirSync(path.join(root, output_directory));
+      return {mission_id, output_directory};
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+  }
+}
+
+function writeJson(filename, value) {
+  const temporary = filename + '.part';
+  fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', 'utf8');
+  fs.renameSync(temporary, filename);
+}
+
+function writeMissionRecord(root, mission) {
+  const record = {
+    mission_id: mission.mission_id,
+    instruction: mission.instruction,
+    started_at: mission.started_at,
+    finished_at: mission.finished_at,
+    status: mission.status,
+    error_type: mission.error_type,
+    regions: mission.tasks.map(task => ({
+      task_id: task.task_id,
+      zone_id: task.target.zone_id,
+      directory: path.relative(mission.output_directory, task.output_directory).split(path.sep).join('/'),
+      status: task.status,
+      error: task.error
+    }))
+  };
+  writeJson(path.join(root, mission.output_directory, 'mission.json'), record);
+}
+
+const reportName = /^\d{6,}\.json$/;
+const filenameFor = sequence => String(sequence).padStart(6, '0');
+
+function entries(directory) {
+  try { return fs.readdirSync(directory, {withFileTypes: true}); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+}
+
+function writeNewFile(filename, content) {
+  if (fs.existsSync(filename)) return;
+  fs.mkdirSync(path.dirname(filename), {recursive: true});
+  const temporary = filename + '.' + randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(temporary, content, {encoding: 'utf8', flag: 'wx'});
+    fs.renameSync(temporary, filename);
+  } finally {
+    fs.rmSync(temporary, {force: true});
+  }
+}
+
+function markdown(report, missionId) {
+  const title = report.kind === 'clarification' ? '补充问题' : '巡查研判';
+  const lines = [`# ${title} · ${filenameFor(report.sequence)}`, '',
+    `生成时间 ${new Date(report.at).toISOString()}`, missionId ? `任务 ${missionId}` : `会话 ${report.session_id}`];
+  if (report.model) lines.push(`模型 ${report.model}`);
+  if (report.instruction) lines.push('', '## 任务指令', '', report.instruction);
+  lines.push('', '## 助手输出', '', report.summary);
+  if (report.next_focus) lines.push('', '## 建议', '', report.next_focus);
+  if (report.evidence?.length) {
+    lines.push('', '## 引用依据', '');
+    for (const event of report.evidence) {
+      lines.push(`- #${event.id} ${[event.title, event.meta, event.detail].filter(Boolean).join(' · ')}`);
+    }
+  }
+  const notes = Object.entries(report.case_notes || {});
+  if (notes.length) {
+    lines.push('', '## 补充判断', '');
+    for (const [subject, note] of notes) {
+      const label = report.evidence?.find(event => event.subject === subject)?.title || subject;
+      lines.push(`- ${label} · ${note}`);
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
+class BriefingHistory {
+  constructor(root) {
+    this.root = root;
+    this.output = path.join(root, 'output');
+    this.directory = path.join(this.output, 'mission-briefings');
+  }
+
+  bind(session, mission) {
+    if (!mission) {
+      session.reportDirectory = path.join(this.directory, session.id);
+      session.logFile = path.join(this.directory, session.id + '.jsonl');
+      return;
+    }
+    const name = missionDirectoryName(mission.mission_id);
+    const expected = name && path.join('output', name);
+    if (!expected || mission.output_directory !== expected)
+      throw Error('助手归档目录与巡查任务不一致。');
+    session.missionId = mission.mission_id;
+    for (const report of session.reports) report.mission_id = mission.mission_id;
+    session.reportDirectory = path.join(this.root, expected, 'briefings');
+    session.logFile = path.join(session.reportDirectory, 'events.jsonl');
+  }
+
+  save(session) {
+    const directory = session.reportDirectory;
+    if (!directory) return;
+    try {
+      for (; session.savedReports < session.reports.length; session.savedReports++) {
+        const report = session.reports[session.savedReports];
+        const name = filenameFor(report.sequence);
+        writeNewFile(path.join(directory, name + '.json'), JSON.stringify(report, null, 2) + '\n');
+        if (session.missionId) writeNewFile(path.join(directory, name + '.md'), markdown(report, session.missionId));
+      }
+      session.historyError = false;
+    } catch (error) {
+      if (!session.historyError) console.warn(`无法保存助手输出 (${error.code || error.name})`);
+      session.historyError = true;
+    }
+  }
+
+  files(id) {
+    const name = missionDirectoryName(id);
+    if (!name) return [];
+    const mission = path.join(this.output, name);
+    const directory = archivedMissionId(mission) === id ? path.join(mission, 'briefings') : path.join(this.directory, id);
+    if (!fs.lstatSync(directory, {throwIfNoEntry: false})?.isDirectory()) return [];
+    return entries(directory).filter(entry => entry.isFile() && reportName.test(entry.name))
+      .map(entry => path.join(directory, entry.name));
+  }
+
+  list(active) {
+    const sessions = [];
+    const ids = new Set(entries(this.directory).filter(entry => entry.isDirectory() && sessionName.test(entry.name))
+      .map(entry => entry.name));
+    for (const entry of entries(this.output)) {
+      if (!entry.isDirectory() || !missionDirectory.test(entry.name)) continue;
+      const id = archivedMissionId(path.join(this.output, entry.name));
+      if (id) ids.add(id);
+    }
+    const activeId = active?.missionId || active?.id;
+    for (const id of ids) {
+      if (id === activeId || id === active?.id) continue;
+      const files = this.files(id);
+      if (!files.length) continue;
+      const firstFile = files.reduce((first, file) => path.basename(file).localeCompare(path.basename(first), undefined, {numeric: true}) < 0 ? file : first);
+      const first = JSON.parse(fs.readFileSync(firstFile, 'utf8'));
+      sessions.push({id, at: first.at, instruction: first.instruction, count: files.length});
+    }
+    if (active?.reports.length) sessions.push({id: activeId, at: active.reports[0].at,
+      instruction: active.instruction, count: active.reports.length});
+    return sessions.sort((left, right) => right.at - left.at);
+  }
+
+  read(id, active) {
+    if (active?.id === id || active?.missionId === id) return active.reports;
+    return this.files(id).map(file => JSON.parse(fs.readFileSync(file, 'utf8')))
+      .sort((left, right) => left.sequence - right.sequence);
+  }
+}
 
 const taskLabels = {queued: '等待派发', running: '正在准备或前往巡查区域', analyzing: '已返航，照片分析中',
   completed: '巡查与分析完成', failed: '执行中断', skipped: '未执行'};
@@ -14,7 +203,7 @@ const actionLabels = {queued: '等待执行', dispatching: '正在准备', deliv
   failed: '执行失败', uncertain: '结果待确认', stopped: '操作已停止'};
 const finalTask = new Set(['completed', 'failed', 'skipped']);
 const finalPursuit = new Set(['complete', 'failed', 'stopped']);
-const suspended = new Set(['resetting', 'reset_failed', 'reset', 'cancelled']);
+const suspended = new Set(['preview', 'resetting', 'reset_failed', 'reset', 'cancelled']);
 const violations = {speeding: '超速', wrong_way: '逆向行驶'};
 const position = value => Array.isArray(value) && value.length >= 2 && value.slice(0, 2).every(Number.isFinite)
   ? value.slice(0, 2) : null;
@@ -24,7 +213,6 @@ const hasSpeeding = events => events?.some(event => event.violations?.includes('
 class MissionFeed {
   constructor({root, runtime, getExecutor, getMonitoredTargets}) {
     this.catalogPath = path.join(root, 'Map', 'zones', 'functional_zones.json');
-    this.directory = path.join(root, 'output', 'mission-briefings');
     this.history = new BriefingHistory(root);
     this.runtime = runtime;
     this.getExecutor = getExecutor;
@@ -38,9 +226,10 @@ class MissionFeed {
     const session = {id: randomUUID().replaceAll('-', ''), missionId: null, phase: 'planning', instruction,
       revision: 0, eventId: 0, events: [], pending: new Map(), cases: new Map(), facts: new Map(),
       report: null, failures: 0, running: false, timer: null, logError: false, dataError: false,
-      reports: [], reportDirectories: [], savedReports: new Map(), historyError: false,
+      reports: [], savedReports: 0, unsavedEvents: [], historyError: false,
       pursuit: null, escapes: new Map(), linkedAlerts: new Set(), aliases: new Map(), confirmedSpeeding: null};
     this.session = session;
+    if (!instruction) this.history.bind(session);
     this.planningFleet(session, fleet);
     if (instruction) this.stage('planning', '收到巡查指令', instruction);
     return session;
@@ -66,12 +255,19 @@ class MissionFeed {
     this.record(session, [{kind: 'flow', title, detail, meta}]);
   }
 
-  bind(session, missionId, tasks = []) {
+  bind(session, mission) {
     if (this.session !== session) return;
-    session.missionId = missionId;
-    session.reportDirectories = this.history.regionDirectories(tasks);
+    this.history.bind(session, mission);
+    this.flushEvents(session);
     this.history.save(session);
     this.refresh();
+  }
+
+  archiveUnbound(session) {
+    if (!session || session.logFile) return;
+    this.history.bind(session);
+    this.flushEvents(session);
+    this.history.save(session);
   }
 
   saveOutput(session, report) {
@@ -97,19 +293,24 @@ class MissionFeed {
     }
     session.events = [...session.events, ...events].slice(-60);
     session.revision++;
-    if (!session.logError) {
-      try {
-        if (session.revision === 1) fs.mkdirSync(this.directory, {recursive: true});
-        const filename = path.join(this.directory, session.id + '.jsonl');
-        fs.appendFileSync(filename, JSON.stringify({mission_id: session.missionId, revision: session.revision,
-          current: this.context(session), events}) + '\n', 'utf8');
-      } catch (error) {
-        session.logError = true;
-        console.warn('无法写入巡查记录 (' + (error.code || error.name) + ')');
-      }
-    }
+    session.unsavedEvents.push({revision: session.revision, current: this.context(session), events});
+    this.flushEvents(session);
     if (session.failures >= 2) session.failures = 0;
     this.schedule(session);
+  }
+
+  flushEvents(session) {
+    if (!session.logFile || !session.unsavedEvents.length) return;
+    try {
+      fs.mkdirSync(path.dirname(session.logFile), {recursive: true});
+      const lines = session.unsavedEvents.map(event => JSON.stringify({mission_id: session.missionId, ...event}));
+      fs.appendFileSync(session.logFile, lines.join('\n') + '\n', 'utf8');
+      session.unsavedEvents.length = 0;
+      session.logError = false;
+    } catch (error) {
+      if (!session.logError) console.warn('无法写入巡查记录 (' + (error.code || error.name) + ')');
+      session.logError = true;
+    }
   }
 
   zoneName(id) {
@@ -149,9 +350,9 @@ class MissionFeed {
       session.phase = executor.uncertain ? 'uncertain' : mission.status;
       const zones = mission.tasks.map(task => {
         const zone = task.target.zone_id, name = this.zoneName(zone);
-        const assigned = task.status === 'running' && task.drone_id && task.monitor.drone_id;
+        const assigned = task.status === 'running' && task.drone_id && (mission.coverage || task.monitor.drone_id);
         const search = task.status === 'running' && task.search_started ? '正在搜索' :
-          assigned ? '无人机已分配' : taskLabels[task.status];
+          assigned ? '无人机已分配' : task.status === 'analyzing' && mission.coverage ? '道路取证已完成' : taskLabels[task.status];
         const aircraft = [task.drone_id && `巡查机 ${task.drone_id}`,
           task.monitor.drone_id && `监控机 ${task.monitor.drone_id}`].filter(Boolean).join(' · ');
         if (assigned || task.search_started && task.status === 'running' || task.status === 'analyzing' || finalTask.has(task.status))
@@ -162,7 +363,8 @@ class MissionFeed {
         // 临时校时和稳定过程不改变上次已通报的监测状态。
         if (monitorLabel && (monitor !== 'stopped' || session.facts.has('monitor:' + task.task_id)))
           fact('monitor:' + task.task_id, monitorLabel, monitor === 'failed' ? 'issue' : 'flow',
-            name + ' · ' + monitorLabel, task.monitor.traffic.error, zone, task.monitor.drone_id ? `监控机 ${task.monitor.drone_id}` : '');
+            name + ' · ' + monitorLabel, task.monitor.traffic.error || task.monitor.error, zone,
+            task.monitor.drone_id ? `监控机 ${task.monitor.drone_id}` : '');
         const issues = task.vision.status === 'failed' || task.vision.status === 'completed_with_errors';
         if (issues) fact('vision:' + task.task_id, true, 'issue', name + '有图像待复核',
           '部分照片的识别或定位未完成。', zone);
@@ -195,7 +397,8 @@ class MissionFeed {
     const publish = (id, record, detection, target = null) => {
       const action = actions.get(target?.target_id);
       const actionStatus = action?.status === 'responding' && action.phase === 'returning' ? 'returning' : action?.status;
-      const status = actionLabels[actionStatus] || (target ? '已关联仿真人物位置' : '身份待核验');
+      const review = target && !action ? (target.status === 'patient' ? '派机送药' : '派机处置') : null;
+      const status = actionLabels[actionStatus] || (review ? '待审阅' : '身份待核验');
       const title = !target ? '人员线索待核验' :
         target.status === 'patient' ? '发现医疗救助对象' : '发现持刀人员';
       const zone = record.zone_id, where = this.zoneName(zone);
@@ -203,7 +406,8 @@ class MissionFeed {
       const description = target ? detection.label || record.description :
         '照片中发现人员异常线索，需要核验画面中的人物身份。';
       this.saveCase(session, changes, {id, kind: 'person', title, status, zone, where, position: point,
-        description, person_id: target?.person_id, location_error: detection.location_error,
+        description, person_id: target?.person_id, target_id: target?.target_id,
+        location_error: detection.location_error, review,
         action: action && {label: action.rescue_id ? '药品救援' : '现场处置',
           status: actionStatus, drone: action.drone_id, error: action.error},
         image: {url: record.image_url, name: record.image, bbox: detection.bbox, at: record.observed_at,
@@ -252,7 +456,7 @@ class MissionFeed {
     if (pursuit.outcome === 'intercepted') title = pursuit.status === 'returning' ? '车辆已停，机队返航中' : '车辆已停';
     return {title, status: pursuit.status, id: pursuit.pursuit_id, vehicle_id: pursuit.vehicle_id,
       active: !finalPursuit.has(pursuit.status), error: title === '追踪未完成' ? pursuit.error : null,
-      position: position(pursuit.target?.position_m)};
+      position: position(pursuit.target?.position_m), escape_started_at: pursuit.escape_started_at};
   }
 
   vehicles(session, mission, pursuit, changes) {
@@ -274,9 +478,11 @@ class MissionFeed {
         (event.source === 'uav' ? '无人机' : '路口') + ' ' + Math.round(event.speed_kmh) + ' km/h'),
       entry.pursuit?.error].filter(Boolean).join(' · ');
       const completedSpeeding = entry.record?.status === 'confirmed' && hasSpeeding(entry.events);
-      this.saveCase(session, changes, {...entry, id, kind: 'vehicle'}, JSON.stringify([entry.status, entry.title,
+      const review = entry.target_id && entry.record?.status === 'confirmed' &&
+        (!entry.pursuit || ['failed', 'stopped'].includes(entry.pursuit.status)) ? '派机追踪' : null;
+      this.saveCase(session, changes, {...entry, id, kind: 'vehicle', review}, JSON.stringify([entry.status, entry.title,
         [...new Set(entry.events.map(event => event.source))].sort(), summary, completedSpeeding ? null : entry.alert?.image_url,
-        entry.pursuit?.id, entry.pursuit?.title, entry.escaped_at]),
+        entry.pursuit?.id, entry.pursuit?.title, entry.escaped_at, review]),
       [entry.title, phase].filter(Boolean).join(' · '), details);
       seen.add(id);
     };
@@ -299,11 +505,11 @@ class MissionFeed {
       }
       const previous = session.cases.get(id);
       const latestPursuit = tracked?.vehicle_id === record.target_id ? tracked : previous?.pursuit;
-      const escapedAt = session.escapes.get(record.target_id)?.at;
+      const escapedAt = latestPursuit?.escape_started_at ?? session.escapes.get(record.target_id)?.at ?? previous?.escaped_at;
       const status = record.status === 'confirmed' ? '已确认违规' : '待核验车辆线索';
       const phase = record === firstConfirmation ? status :
-        latestPursuit && latestPursuit.title !== previous?.pursuit?.title ? latestPursuit.title :
-        escapedAt && escapedAt !== previous?.escaped_at ? '已启动逃逸演示' : status;
+        escapedAt && escapedAt !== previous?.escaped_at ? '车辆已开始逃逸' :
+        latestPursuit && latestPursuit.title !== previous?.pursuit?.title ? latestPursuit.title : status;
       const evidence = events.filter((event, index) => events.findIndex(item => item.source === event.source) === index);
       publish(id, {title: record.plate || '车辆线索', status, zone: record.zone_id, where: this.zoneName(record.zone_id),
         position: position(record.position_m) || position(evidence.at(-1)?.position_m),
@@ -345,9 +551,11 @@ class MissionFeed {
       const view = tracked?.vehicle_id === vehicle ? tracked : previous?.pursuit;
       const zone = previous?.zone || (tracked?.vehicle_id === vehicle ? pursuit.zone_id : escape?.zone);
       const status = view?.title || '已启动逃逸演示';
+      const escapedAt = view?.escape_started_at ?? escape?.at ?? previous?.escaped_at;
       publish(id, {...previous, title: previous?.title || '场景车辆', status: previous?.status || status, zone,
         where: this.zoneName(zone), target_id: vehicle, position: view?.position || previous?.position,
-        events: previous?.events || [], pursuit: view, escaped_at: escape?.at}, status);
+        events: previous?.events || [], pursuit: view, escaped_at: escapedAt},
+      escapedAt && escapedAt !== previous?.escaped_at ? '车辆已开始逃逸' : status);
     }
     for (const [id, entry] of session.cases) {
       if (seen.has(id) || entry.record?.status !== 'observing') continue;
@@ -370,7 +578,7 @@ class MissionFeed {
     return {instruction: session.instruction, initial_fleet: session.initialFleet, ...session.current, phase: session.phase,
       cases: cases.map(entry => ({id: entry.id, title: entry.title, area: entry.where, status: entry.status,
         position_xy_m: entry.position, note: entry.description, location_error: entry.location_error,
-        action: entry.action, pursuit: entry.pursuit?.title, escape_started: !!entry.escaped_at,
+        action: entry.action, review_action: entry.review, pursuit: entry.pursuit?.title, escape_started: !!entry.escaped_at,
         has_image: !!(entry.image?.url || entry.alert?.image_url),
         sources: entry.record?.events.map(event => ({source: event.source, speed_kmh: event.speed_kmh,
           violations: event.violations?.map(type => violations[type]).filter(Boolean), time: event.t}))}))};
@@ -426,7 +634,7 @@ class MissionFeed {
     if (!session) return {phase: 'idle'};
     const status = session.dataError ? 'data_error' : session.failures >= 2 ? 'unavailable' :
       session.running || session.timer ? 'generating' : session.report ? 'ready' : 'waiting';
-    return {session_id: session.id, phase: session.phase, status, log_error: session.logError,
+    return {session_id: session.id, mission_id: session.missionId, phase: session.phase, status, log_error: session.logError,
       report_count: session.reports.length, history_error: session.historyError,
       current: session.current, report: session.report?.revision === session.revision ? session.report : null,
       events: session.events, aliases: Object.fromEntries(session.aliases),
@@ -436,7 +644,11 @@ class MissionFeed {
 
   clear() {
     clearTimeout(this.session?.timer);
-    if (this.session?.historyError) this.history.save(this.session);
+    if (this.session) {
+      this.archiveUnbound(this.session);
+      if (this.session.logError) this.flushEvents(this.session);
+      if (this.session.historyError) this.history.save(this.session);
+    }
     this.session = null;
     this.runtime.cancel('briefing');
   }
@@ -444,4 +656,5 @@ class MissionFeed {
   close() { this.clear(); }
 }
 
-module.exports = MissionFeed;
+module.exports = BriefingHistory;
+Object.assign(module.exports, {MissionFeed, zoneDirectoryName, createMissionDirectory, missionDirectoryName, writeJson, writeMissionRecord});

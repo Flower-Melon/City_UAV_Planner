@@ -1,6 +1,6 @@
 # LLM 功能说明
 
-`planner.py` 通过 `Planner` 生成区域搜索计划，`vision.py` 通过 `VisionAnalyzer` 判断图片中的异常意图，`mission_briefing.py` 通过 `MissionBriefing` 根据执行日志生成实时战报。`utils/` 提供模型连接和地图查询，`prompts/` 保存判断规则。网页流程编排和图片标注由 `Web/` 负责。
+`planner.py` 通过 `Planner` 生成区域搜索计划，`vision.py` 通过 `VisionAnalyzer` 判断图片中的异常意图，`briefing.py` 通过 `MissionBriefing` 根据执行日志生成实时战报。`utils/` 提供模型连接和地图查询，`prompts/` 保存判断规则。网页流程编排和图片标注由 `Web/` 负责。
 
 ## 1 主要接口
 

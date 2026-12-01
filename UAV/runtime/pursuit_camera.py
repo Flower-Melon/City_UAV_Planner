@@ -118,6 +118,7 @@ def _execute(data):
                              (location.z + origin.z) / 100],
               'velocity_m_s': [speed * math.cos(heading), speed * math.sin(heading)],
               'intercept_state': getattr(vehicle.motion, 'intercept_state', None),
+              'escaping': vehicle.ignore_normal_traffic,
               'heading_rad': heading, 'last_seen_s': now, 'source': 'ue_global_position'}
     result = {'target': target, 'camera': None, 'visible': False}
     if not data['views']:

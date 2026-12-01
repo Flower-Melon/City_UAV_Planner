@@ -4,7 +4,7 @@ import json
 import math
 from pathlib import Path
 import sys
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -37,6 +37,7 @@ class Task(StrictModel):
 class Intent(StrictModel):
     tasks: list[Task] = Field(min_length=1)
     reply: str | None = Field(default=None, min_length=1)
+    monitor_zone_ids: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_content(self):
@@ -47,11 +48,13 @@ class Intent(StrictModel):
 
 class QueryQuestion(StrictModel):
     question: str = Field(min_length=1)
+    choices: list[Annotated[str, Field(max_length=80)]] = Field(default_factory=list, max_length=3)
 
     @model_validator(mode="after")
     def check_question(self):
         if not self.question.strip():
             raise ValueError("澄清问题不能为空")
+        self.choices = list(dict.fromkeys(choice.strip() for choice in self.choices if choice.strip()))
         return self
 
 
@@ -104,13 +107,14 @@ class Planner:
                     output = self._query_map(call, fleet, confirmed)
                     if output.get("status") == "ok":
                         queries.append(output)
+                        query = output["query"]
+                        if query.get("selection") == "all" or "limit" in query:
+                            # 同一查询可以收紧范围，不同地标或方向的范围需要一起覆盖。
+                            scope = tuple(sorted((key, value) for key, value in query.items()
+                                                 if key not in {"radius_m", "limit"}))
+                            coverage[scope] = {zone["zone_id"] for zone in output["zones"]}
                     else:
                         succeeded = False
-                    if output.get("status") == "ok" and output["query"].get("selection") == "all":
-                        # all 是完整搜索范围，不能只在文字中承诺覆盖、指令却漏掉目标。
-                        for category in {z["category"] for z in output["zones"]}:
-                            coverage[category] = {z["zone_id"]
-                                                  for z in output["zones"] if z["category"] == category}
                     message = {"type": "function_call_output", "call_id": call.call_id,
                                "output": json.dumps(output, ensure_ascii=False)}
                     history.append(message)
@@ -124,7 +128,7 @@ class Planner:
                 except (ValidationError, ValueError, TypeError):
                     message = "查询阶段只能调用query_map或返回非空question；请在一次响应中提交全部必要查询。"
                 else:
-                    return self._clarification(question.question)
+                    return self._clarification(question.question, question.choices)
             else:
                 if calls:
                     raise RuntimeError("任务生成阶段返回了工具调用，未生成指令")
@@ -228,8 +232,11 @@ class Planner:
         return instruction.strip(), conversation
 
     @staticmethod
-    def _clarification(message):
-        return {"status": "needs_clarification", "message": message, "commands": []}
+    def _clarification(message, choices=()):
+        result = {"status": "needs_clarification", "message": message, "commands": []}
+        if choices:
+            result["choices"] = choices
+        return result
 
     def _resolve_intent(self, intent, fleet):
         """将已校验的模型意图整理为搜索指令。"""
@@ -256,8 +263,11 @@ class Planner:
                 for zone in zones:
                     commands.append({"sequence": len(commands) + 1,
                                      "target": {"zone_id": zone["zone_id"]}})
+            monitor = list(dict.fromkeys(intent.monitor_zone_ids))
+            if set(monitor) - zone_ids:
+                return self._clarification("持续监控区域必须属于本次巡查范围。")
             return {"status": "ready", "message": intent.reply or "已生成区域搜索计划，执行时将根据实时状态自动选择无人机。",
-                    "commands": commands}
+                    "commands": commands, "monitor_zone_ids": monitor}
         except Clarification as error:
             return self._clarification(str(error))
 
@@ -279,8 +289,8 @@ class Planner:
                             task.pop("sequence", None)
             intent = Intent.model_validate(data)
         except (ValidationError, ValueError, TypeError):
-            return self._clarification("最终 JSON 格式无效；任务仅允许 action、target，target 仅填已查询的 zone_id；"
-                                 "不要输出sequence、question等字段，也不要只给reply；请返回非空tasks。")
+            return self._clarification("最终 JSON 格式无效；请返回非空tasks，单项仅允许 action、target，"
+                                      "可在顶层通过monitor_zone_ids指定本次需要持续监控的巡查区域。")
         for task in intent.tasks:
             if not task.target.zone_id or set(task.target.model_dump(exclude_defaults=True)) - {"zone_id"}:
                 return self._clarification("最终 target 只填写 zone_id；筛选条件请通过 query_map 查询。")

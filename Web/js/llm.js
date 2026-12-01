@@ -6,11 +6,13 @@
   const followupForm = $('llm-followup-form'), followupInput = $('llm-followup-input');
   const followupSubmit = $('llm-followup-submit'), newTask = $('llm-new-task');
   const status = $('llm-status'), clarification = $('llm-clarification');
+  const followupInstruction = $('llm-followup-instruction'), choices = $('llm-choices');
+  const scopePanel = $('llm-scope'), scopeStart = $('llm-scope-start'), scopeEdit = $('llm-scope-edit');
   const modelSelect = $('llm-model-select'), modelInfo = $('llm-model-info');
   const modelRetry = $('llm-model-retry');
   let modelBackend = null, modelPending = false;
   let pending = false, conversation = [], previousTurn = null;
-  let needsClarification = false;
+  let needsClarification = false, preview = null;
   let checking = true, flying = false, mission = null, pollTimer;
   let resetting = false, resetFailed = false, generation = 0, planningController = null;
   $('llm-image-close').onclick = () => $('llm-image-dialog').close();
@@ -23,9 +25,9 @@
 
   // 根据规划与飞行状态锁定输入，防止刷新或重复点击再次派发。
   function controls() {
-    for (const element of [submit, input, followupSubmit, followupInput])
+    for (const element of [submit, input, followupSubmit, followupInput, scopeStart, scopeEdit, ...choices.children])
       element.disabled = pending || checking || flying || resetting || resetFailed || modelPending || !modelBackend;
-    form.hidden = !!mission || needsClarification;
+    form.hidden = !!mission || needsClarification || !!preview;
     $('task-presets').hidden = form.hidden;
     for (const button of $('task-presets').querySelectorAll('button')) button.disabled = input.disabled;
     const modelLocked = modelPending || pending || checking || flying || resetting || resetFailed;
@@ -36,6 +38,43 @@
     newTask.disabled = resetting || modelPending;
     newTask.textContent = resetting ? '正在复位…' : pending || flying ? '结束并复位' : '全局复位';
     followupForm.hidden = !needsClarification || flying || resetting || resetFailed;
+    scopePanel.hidden = !preview || flying || resetting || resetFailed;
+  }
+
+  function setChoices(options) {
+    choices.replaceChildren(...options.map(option => {
+      const button = document.createElement('button');
+      button.type = 'button'; button.textContent = option;
+      button.onclick = () => {
+        followupInput.value = option;
+        followupForm.requestSubmit();
+      };
+      return button;
+    }));
+    choices.hidden = !options.length;
+  }
+
+  function showPreviewOnMap() {
+    window.liveMap?.setPreviewZones(preview?.areas.map(area => area.id) ?? []);
+  }
+
+  function setPreview(value) {
+    if (preview === value) return;
+    preview = value;
+    const areas = preview?.areas ?? [];
+    $('llm-scope-title').textContent = preview ? `已选 ${areas.length} 个巡查区域` : '';
+    $('llm-scope-areas').replaceChildren(...areas.map(area => {
+      const item = document.createElement('li');
+      item.textContent = area.name;
+      return item;
+    }));
+    showPreviewOnMap();
+  }
+
+  function reopenScope() {
+    setPreview(null);
+    needsClarification = true;
+    clarification.textContent = '想怎么调整这次巡查范围？';
   }
 
   // 读取任务使用短请求；超时只停止等待，不终止无人机控制进程。
@@ -89,6 +128,7 @@
   modelRetry.onclick = () => { if (!modelRetry.disabled) void updateBackend(); };
 
   window.addEventListener('map:ready', () => {
+    if (preview) showPreviewOnMap();
     if (mission) {
       showTraffic(mission);
       window.dispatchEvent(new CustomEvent('workspace:mission', {detail: mission}));
@@ -118,10 +158,10 @@
     mission = data.execution;
     showTraffic(mission);
     window.dispatchEvent(new CustomEvent('workspace:mission', {detail: mission}));
-    flying = !!data.starting || !!data.uncertain || !!mission?.traffic?.active ||
+    flying = !!data.starting || !!data.uncertain || !!mission?.traffic?.active || !!mission?.person_actions_active ||
       !!mission?.traffic?.pursuit && !['complete', 'failed', 'stopped'].includes(mission.traffic.pursuit.status) ||
       !!mission && !['completed', 'failed'].includes(mission.status);
-    if (mission || flying) needsClarification = false;
+    if (mission || flying) { needsClarification = false; setPreview(null); }
     if (mission) {
       const rescues = mission.rescues || [];
       const delivering = rescues.some(rescue => ['dispatching', 'delivering'].includes(rescue.status));
@@ -133,17 +173,22 @@
         completed: '搜索已完成 · 巡查机已返航降落，监控机保持高空悬停。',
         failed: '任务执行失败。' + (mission.tasks.find(task => task.error)?.error || rescues.find(rescue => rescue.error)?.error ||
           responses.find(response => response.error)?.error || '')};
-      if (mission.status === 'running' && delivering)
+      if (mission.coverage) {
+        messages.running = mission.coverage.edges.every(edge => edge.status === 'covered')
+          ? '道路取证已完成 · 正在完成返航与照片分析。' : '多区域联合巡查正在执行。';
+        messages.completed = '多区域搜索已完成。';
+      }
+      if (delivering)
         messages.running = '任务执行中 · 已发现病人，救援无人机正在执行药品投递。';
-      if (mission.status === 'completed' && rescues.length)
+      if (mission.status === 'completed' && rescues.some(rescue => rescue.status === 'delivered'))
         messages.completed = '巡查及药品救援已完成 · 救援机已返航降落。';
-      if (mission.status === 'running' && responding)
+      if (responding)
         messages.running = delivering ? '任务执行中 · 药品投递与持刀人员投网处置正在进行。' :
           '任务执行中 · 已发现持刀人员，处置无人机正在抵近并投网。';
-      if (mission.status === 'completed' && responses.length)
+      if (mission.status === 'completed' && responses.some(response => response.status === 'resolved'))
         messages.completed = '巡查及异常目标处置已完成 · 处置机已返航降落。';
-      if (mission.status === 'running' && (rescues.some(rescue => rescue.status === 'returning') ||
-          responses.some(response => response.status === 'responding' && response.phase === 'returning')))
+      if (rescues.some(rescue => rescue.status === 'returning') ||
+          responses.some(response => response.status === 'responding' && response.phase === 'returning'))
         messages.running = '任务执行中 · 无人机正在返航降落。';
       if (mission.traffic?.active && ['completed', 'failed'].includes(mission.status))
         messages[mission.status] += ' 空地联合车辆监测继续运行，可结束并复位。';
@@ -154,7 +199,7 @@
         complete: '车辆追踪任务已完成。',
         failed: '车辆追踪未完成。', stopped: '车辆追踪已结束。'}[pursuit?.status];
       setStatus(pursuit?.status === 'failed' || !pursuit && mission.status === 'failed' ? 'error' : flying ? 'busy' : 'ready',
-        pursuitMessage || messages[mission.status] || '正在确认执行状态…');
+        pursuitMessage || messages[mission.person_actions_active ? 'running' : mission.status] || '正在确认执行状态…');
       newTask.hidden = false;
     } else if (flying) setStatus('busy', '正在确认任务派发状态，请勿重复提交。');
     if (data.uncertain) setStatus('error', '执行状态尚未确认，正在重新查询；请勿重复提交。');
@@ -186,12 +231,13 @@
     if (status.textContent !== message) status.textContent = message;
   }
 
-  async function plan(source, button) {
+  async function plan(source, button, previewId = null) {
     if (pending || checking || flying || resetting || resetFailed || modelPending || !modelBackend) return;
     const current = generation;
-    const instruction = source.value.trim();
-    if (!instruction) { setStatus('error', '请先输入任务描述。'); source.focus(); return; }
-    if (conversation.length > 12 || instruction.length + conversation.reduce((n, m) => n + m.content.length, 0) > 16000) {
+    const instruction = source?.value.trim() || '';
+    if (!previewId && !instruction) { setStatus('error', '请先输入任务描述。'); source.focus(); return; }
+    if (!previewId && (conversation.length > 12 ||
+        instruction.length + conversation.reduce((n, m) => n + m.content.length, 0) > 16000)) {
       setStatus('error', '当前对话已达到长度上限，请复位后描述完整要求。'); return;
     }
     if (location.protocol === 'file:') { setStatus('error', '请通过本地 HTTP 服务打开页面。'); return; }
@@ -199,51 +245,61 @@
     controls();
     const buttonLabel = button === submit ? submit.querySelector('span') : button;
     const buttonText = buttonLabel.textContent;
-    buttonLabel.textContent = '正在规划…'; $('llm-panel').setAttribute('aria-busy', 'true');
-    setStatus('busy', '正在读取无人机状态并查询地图，请稍候…');
+    buttonLabel.textContent = previewId ? '正在派机…' : '正在规划…';
+    $('llm-panel').setAttribute('aria-busy', 'true');
+    setStatus('busy', previewId ? '正在派发巡查任务…' : '正在读取无人机状态并查询地图，请稍候…');
     const controller = new AbortController();
     planningController = controller;
     const timeout = setTimeout(() => controller.abort(), 675000);
-    let focusFollowup = false;
+    let focusTarget = null;
     try {
       const response = await fetch('/api/llm/plan', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({instruction, conversation, flight: window.getMissionFlightSettings()}), signal: controller.signal
+        body: JSON.stringify(previewId ? {preview_id: previewId} :
+          {instruction, conversation, flight: window.getMissionFlightSettings()}), signal: controller.signal
       });
       if (!response.headers.get('Content-Type')?.includes('application/json')) {
         throw new Error('网页服务未返回有效数据，请重启 node Web/serve.cjs 后刷新页面。');
       }
       const result = await response.json();
       if (current !== generation) return;
-      if (!response.ok) throw new Error(result.error || '规划请求失败，请重试。');
-      if (!['ready', 'needs_clarification'].includes(result.status) ||
+      if (!response.ok) {
+        if (previewId && result.preview_expired) { reopenScope(); focusTarget = followupInput; }
+        throw new Error(result.error || '规划请求失败，请重试。');
+      }
+      if (!['ready', 'needs_clarification', 'preview'].includes(result.status) ||
           typeof result.message !== 'string' || !result.message.trim() || !Array.isArray(result.commands)) {
         throw new Error('服务返回格式异常，请重试。');
       }
       const ready = result.status === 'ready';
       if (ready && !result.execution) throw Error('执行服务没有返回任务状态，请刷新页面核实。');
-      needsClarification = !ready;
-      const answer = result.message;
-      if (previousTurn) {
-        for (const [label, text] of [['你', previousTurn.instruction], ['助手', previousTurn.answer]]) {
-          const message = document.createElement('p');
-          message.textContent = `${label}：${text}`; $('llm-messages').append(message);
-        }
-        $('llm-history').hidden = false;
+      if (previewId && !ready) throw Error('巡查确认未完成，请重试。');
+      const reviewing = result.status === 'preview';
+      if (reviewing && (typeof result.preview_id !== 'string' || !result.preview_id ||
+          !Array.isArray(result.areas) || !result.areas.length || result.areas.some(area =>
+            typeof area?.id !== 'string' || typeof area.name !== 'string' || !area.name))) {
+        throw Error('地图范围未能载入，请重新提交。');
       }
-      const commands = result.commands;
-      conversation.push({role: 'user', content: instruction}, {role: 'assistant', content: JSON.stringify({
-        status: result.status, message: answer, tasks: commands.map(({sequence, ...task}) => task)})});
-      previousTurn = {instruction, answer};
-      clarification.textContent = needsClarification ? answer : '';
+      if (!previewId) recordTurn(instruction, result);
+      needsClarification = result.status === 'needs_clarification';
+      setChoices(needsClarification && Array.isArray(result.choices) ? result.choices
+        .filter(option => typeof option === 'string' && option.trim()).slice(0, 3) : []);
+      setPreview(reviewing ? {id: result.preview_id, areas: result.areas} : null);
+      clarification.textContent = needsClarification ? result.message : '';
+      followupInstruction.textContent = needsClarification ? `你说「${instruction}」` : '';
       newTask.hidden = false;
       followupInput.value = '';
-      setStatus(ready ? 'busy' : 'question', ready ? '规划完成 · 正在确认执行状态。' : '等待补充信息 · 未生成指令。');
       if (ready) {
+        setStatus('busy', '规划完成 · 正在确认执行状态。');
         showMission({execution: result.execution});
         if (flying) { clearTimeout(pollTimer); pollTimer = setTimeout(pollMission, 1000); }
+      } else if (reviewing) {
+        setStatus('ready', '请确认巡查范围。');
+        focusTarget = scopeStart;
+      } else {
+        setStatus('question', '等待补充信息 · 未生成指令。');
+        focusTarget = followupInput;
       }
-      focusFollowup = needsClarification;
     } catch (error) {
       if (current !== generation) return;
       const message = error.name === 'AbortError' ? '规划请求超时，正在核实是否已开始执行。' : error.message;
@@ -257,23 +313,46 @@
         pending = false; planningController = null;
         controls(); buttonLabel.textContent = buttonText;
         $('llm-panel').removeAttribute('aria-busy');
-        if (focusFollowup && !followupForm.hidden) followupInput.focus();
+        focusTarget?.focus();
       }
     }
-  };
+  }
+  function recordTurn(instruction, result) {
+    if (previousTurn) {
+      for (const [label, text] of [['你', previousTurn.instruction], ['助手', previousTurn.answer]]) {
+        const message = document.createElement('p');
+        message.textContent = `${label}：${text}`; $('llm-messages').append(message);
+      }
+      $('llm-history').hidden = false;
+    }
+    const answer = result.message;
+    conversation.push({role: 'user', content: instruction}, {role: 'assistant', content: JSON.stringify({
+      status: result.status, message: answer, tasks: result.commands.map(({sequence, ...task}) => task),
+      monitor_zone_ids: result.monitor_zone_ids || []})});
+    previousTurn = {instruction, answer};
+  }
   form.onsubmit = event => { event.preventDefault(); void plan(input, submit); };
   followupForm.onsubmit = event => {
     event.preventDefault();
     if (needsClarification) void plan(followupInput, followupSubmit);
   };
+  scopeStart.onclick = () => { if (preview) void plan(null, scopeStart, preview.id); };
+  scopeEdit.onclick = () => {
+    reopenScope(); setStatus('question', '等待补充巡查范围。'); controls(); followupInput.focus();
+  };
+  $('llm-scope-map').onclick = () => {
+    showPreviewOnMap(); window.dispatchEvent(new Event('workspace:show-map'));
+  };
   function clearTask() {
     mission = null; flying = false; pending = false; checking = false;
     conversation = []; previousTurn = null;
     needsClarification = false;
+    setChoices([]); setPreview(null);
     input.value = ''; followupInput.value = ''; form.hidden = false;
     $('llm-messages').replaceChildren(); $('llm-history').hidden = true;
     $('llm-history').open = false;
     clarification.textContent = '';
+    followupInstruction.textContent = '';
     showTraffic(null);
     window.dispatchEvent(new CustomEvent('workspace:mission', {detail: null}));
     if ($('llm-image-dialog').open) $('llm-image-dialog').close();
@@ -286,6 +365,7 @@
     planningController?.abort(); planningController = null;
     clearTimeout(pollTimer);
     pending = false; checking = false; resetting = true; resetFailed = false;
+    scopeStart.textContent = '开始巡查'; setPreview(null);
     submit.querySelector('span').textContent = '规划并开始巡查'; followupSubmit.textContent = '发送补充 →';
     $('llm-panel').removeAttribute('aria-busy');
     controls(); setStatus('busy', '正在终止后台任务并复位全部无人机，请稍候…');
@@ -311,8 +391,8 @@
       }
     } finally { controls(); }
   };
-  window.addEventListener('vehicle-pursuit:change', () => {
-    if (!resetting) void pollMission();
-  });
+  for (const event of ['vehicle-pursuit:change', 'mission:action']) {
+    window.addEventListener(event, () => { if (!resetting) void pollMission(); });
+  }
   controls(); void pollMission(); void updateBackend();
 })();

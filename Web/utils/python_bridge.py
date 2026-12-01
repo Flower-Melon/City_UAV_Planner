@@ -7,9 +7,10 @@ import os
 from pathlib import Path
 import re
 import sys
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT))
 
 
 @contextmanager
@@ -62,15 +63,20 @@ def set_backend(backend):
     return get_backend()
 
 
+def _is_region_directory(directory, output):
+    if not directory.is_relative_to(output):
+        return False
+    relative = directory.relative_to(output).as_posix()
+    return bool(re.fullmatch(r"[0-9]{6,}|(?:[0-9]{6,}|[a-f0-9]{12})/regions/[A-Za-z0-9][A-Za-z0-9_-]*", relative))
+
+
 def region_directory(value):
-    """只接受调度端已创建的output/编号区域目录，不允许越界或嵌套。"""
+    """定位已创建的区域目录，兼容旧编号目录。"""
     if not isinstance(value, str) or not value or Path(value).is_absolute():
         raise ValueError("需要项目内的区域输出目录")
-    root = Path(__file__).resolve().parents[2]
-    directory = (root / value).resolve(strict=True)
-    if (not directory.is_dir() or directory.parent != (root / "output").resolve()
-            or not re.fullmatch(r"[0-9]{6,}", directory.name)):
-        raise ValueError("区域输出目录必须为output/编号")
+    directory = (PROJECT_ROOT / value).resolve(strict=True)
+    if not directory.is_dir() or not _is_region_directory(directory, (PROJECT_ROOT / "output").resolve()):
+        raise ValueError("需要有效的任务区域目录")
     return directory
 
 
@@ -95,7 +101,7 @@ class PythonBridge:
             return set_backend(request["backend"]) if "backend" in request else get_backend()
         if operation == "mission_briefing":
             if self.briefing is None:
-                from LLM.mission_briefing import MissionBriefing
+                from LLM.briefing import MissionBriefing
                 from LLM.utils.client import create_client
 
                 client, model = create_client(timeout=40, max_retries=0)
@@ -112,7 +118,7 @@ class PythonBridge:
             if self.traffic is not None:
                 raise RuntimeError("该通道已有车辆测速会话")
             mission_id, task_id = request.get("mission_id"), request.get("task_id")
-            if (not isinstance(mission_id, str) or not re.fullmatch(r'[a-f0-9]{32}', mission_id)
+            if (not isinstance(mission_id, str) or not re.fullmatch(r'[0-9]{6,}|[a-f0-9]{32}', mission_id)
                     or not isinstance(task_id, str) or not re.fullmatch(r'task_[1-9]\d*', task_id)):
                 raise ValueError("车辆测速需要有效任务编号")
             directory = region_directory(request.get("output_directory")) / "monitor"
@@ -158,6 +164,7 @@ class PythonBridge:
             try:
                 return _track_vehicle(request['target_id'], request['observer_id'], stop, auto_observer=False,
                                       flight_speed=request.get('flight_speed', 30.0), by_drone=request.get('by_drone'),
+                                      start_escape=request.get('start_escape') is True,
                                       on_frame=lambda frame: publish_pursuit({'type': 'pursuit_frame', 'frame': frame}))
             finally:
                 logger.removeHandler(handler)
@@ -301,52 +308,39 @@ class PythonBridge:
                 logger.setLevel(previous_level)
                 handler.close()
             return {"hovering": True, "drone_id": drone_id, "position_m": position, "flight_height": height}
+        if operation == "search_plan":
+            from UAV.utils.plan_search_path import prepare_search
+            return prepare_search(request["zone_ids"])
         if operation == "search":
             from UAV.API.search_area import search_area
+
             if "drone_id" in request:
                 raise ValueError("搜索不接受drone_id，由执行端自动选机")
             flight = request.get("flight")
             if not isinstance(flight, dict):
                 raise ValueError("搜索需要飞行参数")
-            # 已启动的旧版网页服务仍可能发送固定间距，巡查统一按相机覆盖计算。
             flight = {key: value for key, value in flight.items() if key != "capture_interval_m"}
-            capture_directory = None
-            drone_id = None
+            target = request.get("target")
+            result = {"completed": True, "capture_directory": None, "drone_id": None}
 
-            class CaptureDirectoryHandler(logging.Handler):
-                def emit(self, record):
-                    nonlocal capture_directory, drone_id
-                    selected = getattr(record, "selected_drone_id", None)
-                    if selected is not None:
-                        drone_id = selected
-                        if on_event is not None:
-                            on_event({"type": "drone_selected", "drone_id": drone_id})
-                    if getattr(record, "search_started", False) and on_event is not None:
-                        on_event({"type": "search_started"})
-                    if getattr(record, "search_frame_saved", False) and on_event is not None:
-                        on_event({"type": "search_frame_saved"})
-                    directory = getattr(record, "capture_directory", None)
-                    if directory is None:
-                        return
-                    root = Path(__file__).resolve().parents[2]
-                    capture_directory = str(Path(directory).resolve().relative_to(root))
-                    if on_event is not None:
-                        on_event({"type": "capture_directory", "capture_directory": capture_directory})
+            def publish(event):
+                if event["type"] == "drone_selected":
+                    result["drone_id"] = event["drone_id"]
+                if event["type"] == "capture_directory":
+                    directory = str(Path(event["capture_directory"]).resolve().relative_to(PROJECT_ROOT))
+                    result["capture_directory"] = directory
+                    event = dict(event, capture_directory=directory)
+                if on_event is not None:
+                    on_event(event)
 
-            # 仅在本次搜索期间订阅目录事件，不向飞行API传入网页回调。
-            logger = logging.getLogger(search_area.__module__)
-            handler = CaptureDirectoryHandler()
-            previous_level = logger.level
-            logger.addHandler(handler)
-            logger.setLevel(logging.INFO)
-            try:
-                search_area(request.get("target"), **flight,
-                            output_dir=region_directory(request.get("output_directory")) / "search")
-            finally:
-                logger.removeHandler(handler)
-                logger.setLevel(previous_level)
-                handler.close()
-            return {"completed": True, "capture_directory": capture_directory, "drone_id": drone_id}
+            if isinstance(target, dict) and "zone_ids" in target:
+                directories = {zone: region_directory(directory) / "search"
+                               for zone, directory in request["output_directories"].items()}
+                return search_area(target, **flight, output_dir=directories,
+                                   excluded_drone_ids=request.get("excluded_drone_ids", ()), on_event=publish)
+            search_area(target, **flight, output_dir=region_directory(request.get("output_directory")) / "search",
+                        on_event=publish)
+            return result
         if operation == "person_identity":
             from Web.utils.people_state import get_person_state
 
@@ -366,15 +360,13 @@ class PythonBridge:
             image_path = request.get("image_path")
             if not isinstance(image_path, str) or not image_path:
                 raise ValueError("视觉分析需要本次任务的图片路径")
-            root = Path(__file__).resolve().parents[2]
-            path = (root / image_path).resolve(strict=True)
-            output_root = (root / "output").resolve()
+            path = (PROJECT_ROOT / image_path).resolve(strict=True)
+            output_root = (PROJECT_ROOT / "output").resolve()
             if (not path.is_file() or path.parent.name != "capture"
                     or path.parent.parent.name != "search"
-                    or path.parent.parent.parent.parent != output_root
-                    or not re.fullmatch(r"[0-9]{6,}", path.parent.parent.parent.name)
+                    or not _is_region_directory(path.parents[2], output_root)
                     or path.suffix.lower() not in (".jpg", ".jpeg", ".png")):
-                raise ValueError("仅允许分析output/编号/search/capture目录内的巡查图片")
+                raise ValueError("仅允许分析任务区域search/capture目录内的巡查图片")
             if operation in ("locate_patient", "locate_target"):
                 from Web.utils.vision_pipeline import locate_target
                 return {"target_position": locate_target(path, request.get("bbox"))}
@@ -450,6 +442,7 @@ class PythonBridge:
         raise ValueError("不支持的operation")
 
     def serve(self, stream, output):
+        publish_lock = Lock()
         try:
             for line in stream:
                 request_id, operation = None, None
@@ -460,8 +453,9 @@ class PythonBridge:
                         raise ValueError("请求必须是 JSON 对象")
                     request_id, operation = request.get("id"), request.get("operation")
                     def publish(event):
-                        print(json.dumps({"id": request_id, "event": event}, ensure_ascii=False,
-                                         allow_nan=False), file=output, flush=True)
+                        with publish_lock:
+                            print(json.dumps({"id": request_id, "event": event}, ensure_ascii=False,
+                                             allow_nan=False), file=output, flush=True)
                     if operation == 'track_vehicle':
                         stop = Event()
 

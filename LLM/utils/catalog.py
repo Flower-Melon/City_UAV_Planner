@@ -25,6 +25,7 @@ class ZoneQuery(BaseModel):
     reference: str | None = None
     radius_m: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     selection: Literal["single", "nearest", "all"] = "single"
+    limit: int | None = Field(default=None, gt=0)
 
     @field_validator("category", "name", "zone_id", "subtype", "reference")
     @classmethod
@@ -38,10 +39,18 @@ class ZoneQuery(BaseModel):
 
     @model_validator(mode="after")
     def check_target(self):
-        """保证至少提供一个区域筛选条件。"""
-        if not any((self.category, self.name, self.zone_id, self.subtype)):
-            raise ValueError("需要目标类别、名称、子类或 ID")
+        """允许带明确参照和范围的周边街区查询。"""
+        if self.limit is not None and (self.selection != "nearest" or not self.reference):
+            raise ValueError("按数量查询需要明确参照并使用nearest")
+        if self.is_neighborhood() and not (
+            self.reference and (self.limit is not None or
+                                self.radius_m is not None and self.selection == "all")
+        ):
+            raise ValueError("周边街区查询需要明确参照和街区数量或距离")
         return self
+
+    def is_neighborhood(self):
+        return not any((self.category, self.name, self.zone_id, self.subtype))
 
 
 class Clarification(ValueError):
@@ -106,17 +115,20 @@ class ZoneCatalog:
             raise Clarification(f"地图没有类别 {target.category}，请使用实际类别。")
         if target.zone_id and target.zone_id not in self.zones:
             raise Clarification(f"地图中不存在区域 ID：{target.zone_id}")
+        neighborhood = target.is_neighborhood()
         matches = [dict(z) for z in self.zones.values()
-                   if (not target.category or z["category"] == target.category)
+                   if (not neighborhood or z["object_type"] == "region" and z["category"] != "transport")
+                   and (not target.category or z["category"] == target.category)
                    and (not target.zone_id or z["zone_id"] == target.zone_id)
                    and (not target.name or target.name.casefold() in z["name"].casefold())
                    and (not target.subtype or target.subtype == z["subtype"])]
         spatial = target.direction != "none" or target.radius_m is not None or target.selection == "nearest"
         if spatial:
             point, anchor_geometry, anchor_id = self._anchor(target.reference, fleet or [])
+            host_region = self.zones[anchor_id]["host_region_id"] if anchor_id else None
             filtered = []
             for zone in matches:
-                if zone["zone_id"] == anchor_id:
+                if zone["zone_id"] == anchor_id or (neighborhood and zone["zone_id"] == host_region):
                     continue
                 label = zone["label_xy_m"]
                 if target.direction != "none" and label is None:
@@ -137,10 +149,14 @@ class ZoneCatalog:
             raise Clarification("没有符合全部条件的区域，请调整名称、方向或距离条件。")
         matches.sort(key=lambda z: (z.get("_distance", 0), z["zone_id"]))
         if target.selection == "nearest":
-            tied = [z for z in matches if abs(z["_distance"]-matches[0]["_distance"]) <= EPS]
-            if len(tied) > 1:
-                raise Clarification("最近区域存在并列，请指定其中一个区域。", self._clean(tied))
-            matches = matches[:1]
+            limit = target.limit or 1
+            if len(matches) < limit:
+                raise Clarification(f"只有 {len(matches)} 个符合条件的区域，请调整数量、方向或距离。",
+                                    self._clean(matches))
+            if len(matches) > limit and abs(matches[limit]["_distance"] - matches[limit-1]["_distance"]) <= EPS:
+                tied = [z for z in matches if abs(z["_distance"] - matches[limit-1]["_distance"]) <= EPS]
+                raise Clarification("所选数量的边界上有距离并列的区域，请明确选哪些。", self._clean(tied))
+            matches = matches[:limit]
         elif target.selection == "single" and len(matches) > 1:
             raise Clarification("目标不唯一，请指定区域，或明确搜索全部区域。", self._clean(matches))
         return self._clean(matches)

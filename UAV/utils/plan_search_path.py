@@ -184,10 +184,18 @@ def search_scope(target):
         raise ValueError("target需要真实zone_id")
     if "buffer_m" in target:
         raise ValueError("buffer_m已取消；请仅指定zone_id，按完整街区巡查")
+    feature = _search_zones().get(target["zone_id"])
+    return _scope_geometry(feature), {"zone_id": target["zone_id"]}
+
+
+def _search_zones():
     data = json.loads(MAP_PATH.read_text(encoding="utf-8-sig"))
     if data["coordinate_metadata"].get("system") != "UE_WORLD_METRES":
         raise ValueError("地图必须使用UE世界米制坐标")
-    feature = next((f for f in data["features"] if f["id"] == target["zone_id"]), None)
+    return {feature["id"]: feature for feature in data["features"]}
+
+
+def _scope_geometry(feature):
     if feature is None:
         raise ValueError("区域ID不存在")
     geometry = shape(feature["geometry"])
@@ -197,7 +205,7 @@ def search_scope(target):
         or geometry.geom_type not in ("Polygon", "MultiPolygon")
     ):
         raise ValueError("区域边界无效")
-    return geometry, {"zone_id": feature["id"]}
+    return geometry
 
 
 @lru_cache(maxsize=1)
@@ -223,8 +231,79 @@ def _required_edges(graph, geometry):
     return selected
 
 
+def survey_search_edges(zone_ids):
+    """返回区域中心与每条必巡道路的编号和长度。"""
+    graph = _default_graph()
+    zones = _search_zones()
+    survey = {}
+    for zone_id in zone_ids:
+        try:
+            geometry = _scope_geometry(zones.get(zone_id))
+            required = sorted(_required_edges(graph, geometry))
+        except (ValueError, NoPathError) as error:
+            raise ValueError(f"区域 {zone_id} 无法规划巡查：{error}") from error
+        center = geometry.centroid
+        survey[zone_id] = {"center_m": [center.x, center.y], "edges": [
+            {"id": graph.edge_ids[index], "length_m": graph.edges[index].length} for index in required
+        ]}
+    return survey
+
+
+def prepare_search(zone_ids):
+    """确定每条必巡路段的取证区域，并保留与其他区域的关联。"""
+    if (not isinstance(zone_ids, (list, tuple)) or not zone_ids
+            or any(not isinstance(zone_id, str) for zone_id in zone_ids)
+            or len(set(zone_ids)) != len(zone_ids)):
+        raise ValueError("联合巡查需要互不重复的区域ID")
+    survey = survey_search_edges(zone_ids)
+    roads = {}
+    for zone_id in zone_ids:
+        for edge in survey[zone_id]["edges"]:
+            road = roads.setdefault(edge["id"], {**edge, "zone_ids": []})
+            road["zone_ids"].append(zone_id)
+    return {"centers": {zone: area["center_m"] for zone, area in survey.items()}, "edges": list(roads.values())}
+
+
+def assign_search_sorties(roads, centers, fleet, speed, by_drone):
+    """按预计完工时间分配连飞区域；完工时间相近时优先少派飞机。"""
+    jobs = defaultdict(list)
+    for road in roads:
+        jobs[road["zone_ids"][0]].append(road)
+    ordered = sorted(jobs, key=lambda zone: -sum(road["length_m"] for road in jobs[zone]))
+    lengths = {zone: sum(road["length_m"] for road in jobs[zone]) for zone in ordered}
+    candidates = []
+    for limit in range(1, min(len(fleet), len(ordered)) + 1):
+        plans = {}
+        for drone in sorted(fleet, key=lambda item: item["name"]):
+            name = drone["name"]
+            base = drone["position_m"][:2]
+            cruise = float(by_drone.get(name, {}).get("flight_speed", speed))
+            plans[name] = {"jobs": {}, "base": base, "position": base, "speed": cruise, "seconds": 0.0}
+        used = 0
+        for zone in ordered:
+            center = centers[zone]
+
+            def finish(plan):
+                fly_speed = plan["speed"]
+                return (plan["seconds"] + (math.dist(plan["position"], center) + math.dist(center, plan["base"])) / fly_speed
+                        + lengths[zone] / min(fly_speed, speed) + len(jobs[zone]))
+
+            plan = min((plan for plan in plans.values() if plan["jobs"] or used < limit), key=finish)
+            if not plan["jobs"]:
+                used += 1
+            plan["seconds"] = finish(plan) - math.dist(center, plan["base"]) / plan["speed"]
+            plan["position"] = center
+            plan["jobs"][zone] = jobs[zone]
+        used_plans = {name: plan for name, plan in plans.items() if plan["jobs"]}
+        elapsed = max(plan["seconds"] + math.dist(plan["position"], plan["base"]) / plan["speed"]
+                      for plan in used_plans.values())
+        candidates.append((elapsed, {name: plan["jobs"] for name, plan in used_plans.items()}))
+    best = min((elapsed for elapsed, _ in candidates), default=0.0)
+    return next((plan for elapsed, plan in candidates if elapsed <= best * 1.1), {})
+
+
 def plan_search_path(
-    current_position, target, search_height, max_height, flight_speed=30.0
+    current_position, target, search_height, max_height, flight_speed=30.0, *, edge_ids=None
 ):
     """返回[(XYZ速度航点列表, 是否巡查), ...]，不包含返航。
 
@@ -240,6 +319,11 @@ def plan_search_path(
     graph = _default_graph()
     geometry, _ = search_scope(target)
     required = _required_edges(graph, geometry)
+    if edge_ids is not None:
+        assigned = set(edge_ids)
+        required = {index for index in required if graph.edge_ids[index] in assigned}
+        if not required or len(required) != len(assigned):
+            raise ValueError("分配的必巡道路必须属于当前区域")
     check_building_clearance([graph.edges[i].points for i in required], altitude)
     adjacency, pieces, required_arcs = defaultdict(list), {}, []
     for index, edge in enumerate(graph.edges):

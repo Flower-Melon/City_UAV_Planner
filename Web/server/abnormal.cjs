@@ -70,7 +70,7 @@ module.exports = class AbnormalController {
     const dispatch = this.queue.then(async () => {
       const pursuit = this.getPursuit();
       if (pursuit && !['complete', 'failed', 'stopped'].includes(pursuit.status) &&
-          data.target_id === pursuit.vehicle_id && ['abnormal_behavior', 'abnormal_remove'].includes(operation))
+          data.target_id === pursuit.vehicle_id && ['abnormal_behavior', 'abnormal_remove', 'abnormal_escape'].includes(operation))
         throw abnormalError('车辆正在追踪中，暂时不能修改行为或移除。');
       if (personAction) {
         // 飞行任务自身会核实目标类型和实时位置。

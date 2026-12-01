@@ -4,17 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>城市无人机巡查平台</title>
-  <link rel="stylesheet" href="./css/styles.css?v=20261124-monitor-wall">
-  <link rel="stylesheet" href="./css/mission.css?v=20261124-controls">
-  <link rel="stylesheet" href="./css/dock.css?v=20261124-dock-media">
-  <script src="./js/map.js?v=20261124-map-legend" defer></script>
-  <script src="./js/flight-settings.js?v=20261123-fleet-profile" defer></script>
-  <script src="./js/airsim.js?v=20261124-monitor-wall" defer></script>
-  <script src="./js/traffic.js?v=20261124-dock-media" defer></script>
-  <script src="./js/llm.js?v=20261124-review" defer></script>
-  <script src="./js/abnormal.js?v=20261124-scene-actions" defer></script>
-  <script src="./js/workspace.js?v=20261124-events-idle" defer></script>
-  <script src="./js/mission-briefing.js?v=20261125-vision" defer></script>
+  <link rel="stylesheet" href="./css/styles.css?v=20261201-map-layers">
+  <link rel="stylesheet" href="./css/mission.css?v=20261201-pursuit-start">
+  <link rel="stylesheet" href="./css/dock.css?v=20261201-map-layers">
+  <script src="./js/map.js?v=20261201-map-layers" defer></script>
+  <script src="./js/airsim.js?v=20261201-pursuit-start" defer></script>
+  <script src="./js/traffic.js?v=20261201-pursuit-start" defer></script>
+  <script src="./js/briefing.js?v=20261201-pursuit-start" defer></script>
+  <script src="./js/workspace.js?v=20261201-map-home" defer></script>
+  <script src="./js/llm.js?v=20261201-case-review" defer></script>
+  <script src="./js/abnormal.js?v=20261201-pursuit-start" defer></script>
 </head>
 <body>
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -41,7 +40,7 @@
       <button id="workspace-task" class="workspace-task-jump icon-action" type="button" data-show-task aria-label="前往巡查助手" title="前往巡查助手"><svg aria-hidden="true"><use href="#i-task"/></svg></button>
     </div>
   </header>
-  <main class="workspace">
+  <main class="workspace" data-map-home>
         <aside id="llm-panel" class="mission-column llm-panel" aria-labelledby="mission-title">
           <header class="mission-heading">
             <h2 id="mission-title" tabindex="-1">巡查助手</h2>
@@ -51,12 +50,24 @@
             </div>
           </header>
           <div class="sidebar-content mission-body">
+            <section id="briefing-review-queue" class="briefing-feed briefing-review-queue" aria-labelledby="briefing-review-title" hidden>
+              <h3 id="briefing-review-title">待核验线索</h3>
+              <div id="briefing-review-items" class="briefing-event-list"></div>
+            </section>
             <section id="briefing-current" class="mission-briefing" aria-labelledby="briefing-title" hidden>
               <div class="briefing-heading"><h3 id="briefing-title">当前情况</h3><span id="briefing-phase"></span></div>
               <p id="briefing-summary" aria-live="polite"></p>
               <div id="briefing-advice" class="briefing-advice" hidden><strong>建议</strong><p id="briefing-focus"></p></div>
               <div id="briefing-sources" class="briefing-sources" aria-label="本次通报的依据" hidden></div>
               <p id="briefing-state" class="briefing-state" role="status" hidden></p>
+              <div id="search-coverage" class="briefing-patrol" hidden>
+                <div class="briefing-patrol-heading">
+                  <h4>巡查进度</h4><span id="search-coverage-summary"></span>
+                </div>
+                <progress id="search-coverage-progress" max="1" value="0" aria-label="巡查进度"></progress>
+                <ul id="search-coverage-regions" class="briefing-patrol-regions"></ul>
+                <button id="search-coverage-toggle" class="briefing-patrol-link" type="button" aria-controls="search-coverage-regions" aria-expanded="false" hidden>查看全部区域</button>
+              </div>
             </section>
         <p id="llm-status" class="llm-status" role="status" aria-live="polite">正在检查执行状态…</p>
         <form id="llm-form" class="llm-composer">
@@ -67,15 +78,26 @@
         <section id="task-presets" class="task-presets" aria-label="快速填入任务">
           <h3>快速填入</h3>
             <button type="button" data-zone="F-SCHOOL-1" data-instruction="巡查第一学校所在街区，识别异常人员。" title="第一学校所在街区">学校周边巡查</button>
-            <button type="button" data-zone="F-ADMIN" data-instruction="巡查城市服务中心所在街区。" title="城市服务中心所在街区">街区联合巡查</button>
+            <button type="button" data-zone="F-SCHOOL-1" data-instruction="巡查第一学校周边几个街区。" title="询问第一学校周边的巡查范围">街区联合巡查</button>
             <button id="task-use-selection" type="button" hidden>巡查所选区域 <small id="task-selection-name"></small></button>
         </section>
         <form id="llm-followup-form" class="llm-followup" hidden>
           <label class="field" for="llm-followup-input">补充任务指令</label>
+          <p id="llm-followup-instruction" class="muted"></p>
           <p id="llm-clarification"></p>
+          <div id="llm-choices" class="llm-choices" role="group" aria-label="快捷回复" hidden></div>
           <textarea id="llm-followup-input" rows="2" maxlength="4000" aria-describedby="llm-clarification" required></textarea>
           <button id="llm-followup-submit" type="submit">发送补充 →</button>
         </form>
+        <section id="llm-scope" class="llm-scope" aria-labelledby="llm-scope-title" hidden>
+          <h3 id="llm-scope-title"></h3>
+          <ul id="llm-scope-areas"></ul>
+          <div class="llm-scope-actions">
+            <button id="llm-scope-map" type="button">查看地图</button>
+            <button id="llm-scope-edit" type="button">调整范围</button>
+            <button id="llm-scope-start" type="button">开始巡查</button>
+          </div>
+        </section>
         <section id="briefing-feed" class="briefing-feed" aria-labelledby="briefing-feed-title" hidden>
           <h3 id="briefing-feed-title">现场通报</h3>
           <div id="briefing-events" class="briefing-event-list"></div>
@@ -104,40 +126,91 @@
         </aside>
         <section id="workspace-stage" class="workspace-stage" aria-label="巡查主视图">
           <div class="stage-heading">
-            <h2><svg aria-hidden="true"><use href="#i-map"/></svg>城区地图</h2>
+            <h2><svg aria-hidden="true"><use href="#i-map"/></svg>任务视图</h2>
             <div class="stage-actions">
-              <button id="stage-pursuit" class="stage-view" type="button" data-open-pursuit aria-controls="fleet-pursuit" hidden><svg aria-hidden="true"><use href="#i-video"/></svg>追踪镜头</button>
+              <div id="stage-view-switch" class="stage-view-switch" role="group" aria-label="任务画面" hidden>
+                <button id="stage-show-map" class="stage-view" type="button" aria-controls="stage-map" aria-pressed="true">地图</button>
+                <button id="stage-show-camera" class="stage-view" type="button" aria-controls="stage-camera" aria-pressed="false">机载画面</button>
+              </div>
+              <button id="stage-review" class="stage-view stage-review" type="button" aria-controls="briefing-review-queue" hidden></button>
+              <button id="stage-pursuit" class="stage-view" type="button" data-open-pursuit aria-pressed="false" aria-controls="stage-pursuit-view" hidden><svg aria-hidden="true"><use href="#i-video"/></svg>追踪镜头</button>
               <button id="stage-layers" class="stage-view" type="button" data-workspace-tab="map-tools-tab"><svg aria-hidden="true"><use href="#i-scene"/></svg>图层</button>
               <button id="workspace-fullscreen" class="stage-view" type="button" aria-pressed="false" aria-label="全屏工作台" title="全屏工作台"><svg aria-hidden="true"><use href="#i-expand"/></svg></button>
             </div>
           </div>
-          <section class="map-panel" aria-label="交互标定地图">
-            <canvas id="map" aria-label="滚轮缩放，拖动平移，点击区域或探头查看详情"></canvas>
-            <div class="map-tools" aria-label="地图缩放">
-              <button id="zoom-in" type="button" aria-label="放大">＋</button>
-              <button id="zoom-out" type="button" aria-label="缩小">－</button>
-              <button id="fit" type="button" aria-label="查看全图" title="查看全图"><svg aria-hidden="true"><use href="#i-focus"/></svg></button>
-              <button id="stage-follow" type="button" title="地图跟随车辆" aria-label="地图跟随车辆" hidden><svg aria-hidden="true"><use href="#i-event"/></svg></button>
+          <div class="stage-content">
+            <div id="stage-map" class="stage-map">
+              <section class="map-panel" aria-label="交互标定地图">
+                <canvas id="map" aria-label="滚轮缩放，拖动平移，点击无人机切换画面，点击区域或探头查看详情"></canvas>
+                <div class="map-tools" aria-label="地图缩放">
+                  <button id="zoom-in" type="button" aria-label="放大">＋</button>
+                  <button id="zoom-out" type="button" aria-label="缩小">－</button>
+                  <button id="fit" type="button" aria-label="查看全图" title="查看全图"><svg aria-hidden="true"><use href="#i-focus"/></svg></button>
+                  <button id="stage-follow" type="button" title="地图跟随车辆" aria-label="地图跟随车辆" hidden><svg aria-hidden="true"><use href="#i-event"/></svg></button>
+                </div>
+                <div id="loading" role="status">正在读取标定数据…</div>
+              </section>
+              <div class="stage-footer">
+                <div class="map-key" aria-label="地图符号图例"><span class="native">道路</span><span class="probe">探头</span><span class="drone">无人机</span></div>
+                <span id="stage-selection" hidden></span>
+                <div id="coords">X — · Y — m</div>
+              </div>
             </div>
-            <div id="loading" role="status">正在读取标定数据…</div>
-          </section>
-          <div class="stage-footer">
-            <div class="map-key" aria-label="地图符号图例"><span class="native">道路</span><span class="probe">探头</span><span class="drone">无人机</span></div>
-            <span id="stage-selection" hidden></span>
-            <div id="coords">X — · Y — m</div>
+            <section id="stage-camera" class="stage-camera" aria-label="任务画面" hidden>
+              <div id="stage-drone-view" class="stage-drone-view">
+                <div class="stage-camera-heading">
+                  <div class="stage-camera-source">
+                    <svg aria-hidden="true"><use href="#i-video"/></svg>
+                    <select id="stage-camera-drone" aria-label="选择机载画面的无人机"></select>
+                    <span id="stage-camera-role"></span>
+                  </div>
+                  <div class="stage-actions">
+                    <button id="stage-camera-locate" class="stage-view" type="button" aria-label="在地图上定位当前无人机" title="定位无人机"><svg aria-hidden="true"><use href="#i-focus"/></svg></button>
+                    <button id="stage-camera-expand" class="stage-view" type="button" aria-pressed="false" aria-label="放大机载画面" title="放大机载画面"><svg aria-hidden="true"><use href="#i-expand"/></svg></button>
+                  </div>
+                </div>
+                <div class="camera-view stage-camera-view">
+                  <canvas id="stage-camera-image" role="img" aria-label="无人机第三人称实时画面" hidden></canvas>
+                  <div id="stage-camera-message" class="camera-placeholder" role="status">正在连接机载画面…</div>
+                </div>
+              </div>
+              <section id="stage-pursuit-view" class="stage-pursuit-view" aria-labelledby="stage-pursuit-title" tabindex="-1" hidden>
+                <header class="stage-camera-heading">
+                  <div class="stage-camera-source">
+                    <h3 id="stage-pursuit-title">追踪镜头</h3><p role="status" data-pursuit-label></p>
+                  </div>
+                  <button id="stage-pursuit-close" class="stage-view" type="button">关闭追踪画面</button>
+                </header>
+                <ul class="pursuit-roles" aria-label="切换追踪视角">
+                  <li><button type="button" data-pursuit-view="lead" aria-pressed="true">主追机</button><span></span></li>
+                  <li><button type="button" data-pursuit-view="scout" aria-pressed="false">前哨机</button><span></span></li>
+                  <li><button type="button" data-pursuit-view="wing" aria-pressed="false">侧翼机</button><span></span></li>
+                </ul>
+                <figure class="pursuit-preview">
+                  <div class="pursuit-frame">
+                    <div class="pursuit-shot">
+                      <canvas width="800" height="450" data-pursuit-image role="img" aria-label="无人机追踪画面" hidden></canvas>
+                      <div class="pursuit-empty" data-pursuit-empty>等待追踪画面</div>
+                      <div class="pursuit-box" data-pursuit-box hidden><span>异常车辆</span></div>
+                    </div>
+                  </div>
+                  <figcaption data-pursuit-camera hidden></figcaption>
+                </figure>
+              </section>
+            </section>
           </div>
         </section>
     <aside class="workspace-dock" aria-label="巡查工具">
       <div class="dock-bar">
         <div class="workspace-tabs" role="tablist" aria-label="巡查工具">
-          <button id="fleet-tab" type="button" role="tab" aria-selected="true" aria-controls="uav-camera-panel"><svg aria-hidden="true"><use href="#i-drone"/></svg>机队 <span id="fleet-tab-count" class="tab-count" hidden>0</span></button>
+          <button id="fleet-tab" type="button" role="tab" aria-selected="false" aria-controls="uav-camera-panel" tabindex="-1"><svg aria-hidden="true"><use href="#i-drone"/></svg>机队 <span id="fleet-tab-count" class="tab-count" hidden>0</span></button>
           <button id="abnormal-tab" type="button" role="tab" aria-selected="false" aria-controls="abnormal-panel" tabindex="-1"><svg aria-hidden="true"><use href="#i-scene"/></svg>场景</button>
-          <button id="map-tools-tab" type="button" role="tab" aria-selected="false" aria-controls="map-tools-panel" tabindex="-1"><svg aria-hidden="true"><use href="#i-map"/></svg>图层</button>
+          <button id="map-tools-tab" type="button" role="tab" aria-selected="true" aria-controls="map-tools-panel"><svg aria-hidden="true"><use href="#i-map"/></svg>图层</button>
         </div>
-        <button id="workspace-dock-toggle" class="dock-toggle" type="button" aria-expanded="false" aria-controls="workspace-dock-content"><svg aria-hidden="true"><use href="#i-panel"/></svg><span>展开工具面板</span></button>
+        <button id="workspace-dock-toggle" class="dock-toggle" type="button" aria-expanded="true" aria-controls="workspace-dock-content"><svg aria-hidden="true"><use href="#i-panel"/></svg><span>收起工具面板</span></button>
       </div>
-      <div id="workspace-dock-content" class="dock-content" hidden>
-        <div id="map-tools-panel" class="dock-panel" role="tabpanel" aria-labelledby="map-tools-tab" hidden>
+      <div id="workspace-dock-content" class="dock-content">
+        <div id="map-tools-panel" class="dock-panel" role="tabpanel" aria-labelledby="map-tools-tab">
           <div class="dock-split map-tools-grid">
             <section class="layers" aria-labelledby="map-layers-title">
               <h2 id="map-layers-title">显示图层</h2>
@@ -147,21 +220,15 @@
                 <label title="叠加道路分段，不显示寻路连接线"><input id="layer-roads" type="checkbox" checked>道路拓扑</label>
                 <label><input id="layer-buildings" type="checkbox" disabled>建筑轮廓</label>
                 <label><input id="layer-probes" type="checkbox" checked>交通探头</label>
-                <label><input id="layer-probe-coverage" type="checkbox">探头感知范围</label>
+                <label><input id="layer-points" type="checkbox" disabled>任务点</label>
               </div>
-              <label class="dock-field" for="point-mode"><span>任务点</span><select id="point-mode" disabled>
-                  <option value="verified">仅静态核验点（372）</option>
-                  <option value="all">全部点位（含定位参考）</option>
-                  <option value="none" selected>隐藏点位</option>
-                </select></label>
               <details class="legend-panel">
                 <summary>地图图例</summary>
                 <div id="legend" class="legend"></div>
                 <div class="symbol-legend">
                   <span><i class="legend-building" aria-hidden="true"></i>建筑轮廓</span>
                   <span><i class="legend-selected" aria-hidden="true"></i>选中对象</span>
-                  <span><i class="legend-point" aria-hidden="true"></i>核验任务点</span>
-                  <span><i class="legend-access" aria-hidden="true"></i>道路接入点</span>
+                  <span><i class="legend-point" aria-hidden="true"></i>任务点</span>
                 </div>
               </details>
             </section>
@@ -215,6 +282,10 @@
               <h2 id="camera-wall-title">机队监控墙</h2>
               <span id="camera-wall-context"></span>
             </div>
+            <div class="fleet-readout">
+              <span id="airsim-status" role="status">正在连接 AirSim…</span>
+              <div class="fleet-summary" aria-label="机队概况"><div><strong id="fleet-total">—</strong><span>在线</span></div><div><strong id="fleet-active">—</strong><span>飞行</span></div><div><strong id="fleet-idle">—</strong><span>待命</span></div></div>
+            </div>
             <div class="camera-controls">
               <select id="camera-wall-filter" aria-label="监控墙显示范围">
                 <option value="all">全部无人机</option>
@@ -223,32 +294,21 @@
               <button id="camera-back" type="button" hidden>返回总览</button>
               <button id="camera-close" type="button" autofocus>关闭</button>
               <button id="fleet-flight-open" class="fleet-settings-trigger" type="button" aria-haspopup="dialog" aria-controls="fleet-flight-dialog">飞行设置</button>
-              <button id="camera-expand" type="button" aria-haspopup="dialog" aria-controls="camera-dialog" aria-expanded="false" title="展开监控墙">展开监控墙</button>
-            </div>
-            <div class="fleet-readout">
-              <span id="airsim-status" role="status">正在连接 AirSim…</span>
-              <div class="fleet-summary" aria-label="机队概况"><div><span>在线</span><strong id="fleet-total">—</strong></div><div><span>飞行</span><strong id="fleet-active">—</strong></div><div><span>待命</span><strong id="fleet-idle">—</strong></div></div>
+              <button id="camera-expand" type="button" aria-haspopup="dialog" aria-controls="camera-dialog" aria-expanded="false">监控墙</button>
             </div>
           </div>
           <div class="fleet-body">
-            <section id="fleet-pursuit" class="pursuit-status" aria-labelledby="fleet-pursuit-title" tabindex="-1" hidden>
-              <header class="pursuit-heading"><h3 id="fleet-pursuit-title">追踪镜头</h3><p role="status" data-pursuit-label></p></header>
-              <figure class="pursuit-preview">
-                <div class="pursuit-shot">
-                  <canvas width="800" height="450" data-pursuit-image role="img" aria-label="无人机追踪画面" hidden></canvas>
-                  <div class="pursuit-empty" data-pursuit-empty>等待追踪画面</div>
-                  <div class="pursuit-box" data-pursuit-box hidden><span>异常车辆</span></div>
-                </div>
-                <figcaption data-pursuit-camera hidden></figcaption>
-              </figure>
-              <ul class="pursuit-roles" aria-label="切换追踪视角">
-                <li><button type="button" data-pursuit-view="lead" aria-pressed="true">主追机</button><span></span></li>
-                <li><button type="button" data-pursuit-view="scout" aria-pressed="false">前哨机</button><span></span></li>
-                <li><button type="button" data-pursuit-view="wing" aria-pressed="false">侧翼机</button><span></span></li>
-              </ul>
-            </section>
-            <div class="fleet-view">
-              <div id="fleet-empty" class="fleet-empty" role="status"><div><strong id="fleet-empty-title">等待仿真连接</strong><p id="fleet-empty-message">连接后将在这里显示飞行中无人机的实时画面。</p></div></div>
+            <div id="fleet-roster">
+              <p id="fleet-roster-empty" class="fleet-roster-empty" role="status">等待仿真连接</p>
+              <table id="fleet-table" aria-label="在线无人机" hidden>
+                <thead><tr><th scope="col">无人机</th><th scope="col">状态</th><th scope="col">速度 <small>m/s</small></th>
+                  <th scope="col" class="fleet-coordinates">位置 <small>X / Y / Z · m</small></th>
+                  <th scope="col" class="fleet-operations">操作</th></tr></thead>
+                <tbody id="fleet-roster-rows"></tbody>
+              </table>
+            </div>
+            <div id="fleet-wall" hidden>
+              <div id="fleet-empty" class="fleet-empty" role="status"><div><strong id="fleet-empty-title">等待仿真连接</strong><p id="fleet-empty-message"></p></div></div>
               <div id="drone-cameras" class="camera-grid fleet-grid"></div>
             </div>
           </div>

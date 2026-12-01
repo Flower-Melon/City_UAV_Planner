@@ -131,6 +131,8 @@ class FlightControl:
         self.position = None
         self.yaw = 0.0
         self.diagnostics = {}
+        vehicle_settings = frame.settings.get("Vehicles", {}).get(name, {})
+        self.ignore_collision = vehicle_settings.get("EnableCollisions") is False
         self.collision_timestamp = None
         self.next_state_check = 0.0
         self.last_pose_at = 0.0
@@ -142,7 +144,8 @@ class FlightControl:
         pose = self.client.call("simGetVehiclePose", self.name)
         self.position = self._world(vector(pose["position"]))
         self.yaw = pose_yaw(pose)
-        self.collision_timestamp = self.client.call("simGetCollisionInfo", self.name).get("time_stamp")
+        if not self.ignore_collision:
+            self.collision_timestamp = self.client.call("simGetCollisionInfo", self.name).get("time_stamp")
         self.client.call("cancelLastTask", self.name)
         self.client.call("enableApiControl", True, self.name)
         self._check_control()
@@ -160,6 +163,8 @@ class FlightControl:
         return (x + ned[0] * scale, y + ned[1] * scale, z - ned[2] * scale)
 
     def _collision(self):
+        if self.ignore_collision:
+            return
         collision = self.client.call("simGetCollisionInfo", self.name)
         if (collision.get("has_collided") and collision.get("time_stamp") != self.collision_timestamp):
             self.collision_timestamp = collision.get("time_stamp")
@@ -203,7 +208,7 @@ class FlightControl:
             write_pose(self.client, self.name, {
                 "position": dict(zip(_AXES, self._ned(position))),
                 "orientation": dict(_ZERO, w_val=math.cos(heading / 2), z_val=math.sin(heading / 2)),
-            })
+            }, ignore_collision=self.ignore_collision)
             self.position, self.yaw = position, heading
             self.last_pose_at = now
         return arrived and (yaw is None or abs(turn) <= angle_limit)
@@ -312,5 +317,5 @@ class FlightControl:
             pose = self.client.call("simGetVehiclePose", self.name)
             actual = self._world(vector(pose["position"]))
             if math.dist(self.position, actual) > 0.15:
-                write_pose(self.client, self.name, pose)
+                write_pose(self.client, self.name, pose, ignore_collision=self.ignore_collision)
                 self.position, self.yaw = actual, pose_yaw(pose)

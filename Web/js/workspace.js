@@ -4,10 +4,9 @@
   const $ = id => document.getElementById(id);
   const compact = matchMedia('(max-width: 760px)');
   const stage = $('workspace-stage');
-  const pursuitPanel = $('fleet-pursuit');
   const input = $('llm-instruction');
   const fullscreen = $('workspace-fullscreen');
-  let pursuit = null;
+  let awaitingStartupMission = true, startAtSchool = false, mapUsed = false;
 
   class WorkspaceDock {
     constructor() {
@@ -15,7 +14,10 @@
       this.toggle = $('workspace-dock-toggle');
       this.tabs = [...document.querySelectorAll('.workspace-tabs [role="tab"]')];
       this.active = this.tabs.find(tab => tab.getAttribute('aria-selected') === 'true');
-      this.toggle.addEventListener('click', () => this.setOpen(this.content.hidden));
+      this.toggle.addEventListener('click', () => {
+        this.interacted = true;
+        this.setOpen(this.content.hidden);
+      });
       for (const [index, tab] of this.tabs.entries()) {
         tab.addEventListener('click', () => this.show(tab));
         tab.addEventListener('keydown', event => {
@@ -31,6 +33,7 @@
     }
 
     show(tab) {
+      this.interacted = true;
       this.setOpen(true, tab);
       if (compact.matches) this.content.scrollIntoView({block: 'nearest'});
     }
@@ -54,6 +57,16 @@
   }
 
   const dock = new WorkspaceDock();
+
+  function openSchoolOverview() {
+    if (!startAtSchool || mapUsed || !window.liveMap.isReady()) return;
+    startAtSchool = false;
+    window.liveMap.showSchoolOverview();
+  }
+  const markMapUsed = () => { mapUsed = true; };
+  stage.addEventListener('pointerdown', markMapUsed, {once: true});
+  stage.addEventListener('wheel', markMapUsed, {once: true, passive: true});
+  window.addEventListener('map:ready', openSchoolOverview);
 
   function fillTask(instruction, zoneId) {
     if (input.disabled) return;
@@ -87,6 +100,7 @@
   });
 
   window.addEventListener('map:selection', ({detail: {feature}}) => {
+    markMapUsed();
     const selection = $('stage-selection');
     selection.hidden = !feature;
     selection.textContent = feature?.properties.name ?? '';
@@ -98,18 +112,25 @@
   window.addEventListener('workspace:show-map', () => {
     if (compact.matches) stage.scrollIntoView({block: 'center'});
   });
-  document.addEventListener('click', event => {
-    if (!event.target.closest('[data-open-pursuit]') || !pursuit) return;
-    $('fleet-tab').click();
-    pursuitPanel.focus({preventScroll: true});
-    pursuitPanel.scrollIntoView({block: compact.matches ? 'start' : 'nearest'});
-  });
+
   window.addEventListener('workspace:mission', ({detail}) => {
     window.liveMap.setMissionZones(detail?.tasks.map(task => task.target.zone_id) ?? []);
+    if (!awaitingStartupMission) return;
+    awaitingStartupMission = false;
+    const pursuit = detail?.traffic?.pursuit;
+    const running = detail && (!['completed', 'failed'].includes(detail.status) ||
+      detail.traffic?.active || detail.person_actions_active ||
+      pursuit && !['complete', 'failed', 'stopped'].includes(pursuit.status));
+    if (running) {
+      stage.closest('main').removeAttribute('data-map-home');
+      if (!dock.interacted) dock.setOpen(false);
+      return;
+    }
+    startAtSchool = true;
+    openSchoolOverview();
   });
   window.addEventListener('workspace:pursuit', ({detail}) => {
-    pursuit = detail?.pursuit ?? null;
-    $('stage-pursuit').hidden = !pursuit;
+    const pursuit = detail?.pursuit;
     $('stage-follow').hidden = !pursuit || ['complete', 'failed', 'stopped'].includes(pursuit.status);
   });
 

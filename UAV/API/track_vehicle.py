@@ -269,7 +269,7 @@ def track_vehicle(vehicle_id, observer_id):
 
 
 def _track_vehicle(vehicle_id, observer_id, stop, *, on_frame=None, auto_observer=True,
-                   flight_speed=DEFAULT_SPEED, by_drone=None):
+                   flight_speed=DEFAULT_SPEED, by_drone=None, start_escape=False):
     selected, drones = [], []
     session = uuid4().hex
     summary = {'status': 'preparing', 'vehicle_id': vehicle_id, 'trail_m': [],
@@ -299,6 +299,20 @@ def _track_vehicle(vehicle_id, observer_id, stop, *, on_frame=None, auto_observe
         for slot, (name, _, monitor) in enumerate(selected):
             speed = _positive((by_drone or {}).get(name, {}).get('flight_speed', flight_speed), '飞行速度')
             drones.append(DemoDrone(motion_client, frame, name, monitor, slot, speed))
+        if start_escape and not stop.is_set():
+            if initial['intercept_state'] == 'braking':
+                raise RuntimeError('车辆正在减速停车，请等待截停完成')
+            if not initial['escaping']:
+                ue_request(client, 'escape', vehicle_id=vehicle_id)
+            elif initial['intercept_state'] == 'stopped':
+                # 已截停的目标继续使用原逃逸路线。
+                ue_request(client, 'behavior', vehicle_id=vehicle_id, behavior='speeding')
+            summary['escape_started'] = True
+            initial = _camera_request(client, session, vehicle_id=vehicle_id, views=[])['target']
+        if stop.is_set():
+            summary['status'] = 'stopped'
+            publish()
+            return summary
         pursuit = Pursuit(initial, drones)
         target = initial
         last_xy = target['position_m'][:2]

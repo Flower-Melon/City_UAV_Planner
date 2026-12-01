@@ -111,14 +111,16 @@ const state = {scale: 1, ox: 0, oy: 0, width: 1, height: 1, ratio: 1,
   selected: null, drag: null, frame: 0, baseDirty: true};
 let zones, points, roads, background, buildings, probes;
 let probeRecords = [];
-let zoneParts = [], pointRecords = [], colors = new Map(), categoryNames = new Map();
+let zoneParts = [], colors = new Map(), categoryNames = new Map();
 let ready = false, buildingRequest;
 let liveDrones = [];
 let droneSession = null;
 let locatedDrone = null;
+let cameraDrone, locatedEvidence;
 let abnormalTargets = [], abnormalSelected = null, pickHandler = null, pendingPoint = null;
 let abnormalRecords, abnormalSession;
-let trafficTargets = [], missionZones = [];
+let trafficTargets = [], missionZones = [], previewZones = [];
+let patrolRoads = [], patrolRoadPaths, patrolRoadRequest;
 let pursuitSnapshot = null, pursuitFollowing = true, pursuitLocated = false, pursuitVehicle = null;
 const markerCanvas = document.createElement('canvas'); markerCanvas.className = 'map-markers';
 markerCanvas.setAttribute('aria-hidden', 'true'); canvas.after(markerCanvas);
@@ -126,7 +128,10 @@ const markerContext = markerCanvas.getContext('2d');
 const droneDelay = 240, targetDelay = 340;
 const droneTrailMs = 10_000, droneTrailFadeMs = 680, droneLocateMs = 2200;
 const abnormalColors = {vehicle: '#df542f', armed_person: '#914ac5', patient: '#138b80'};
+const patrolRoadColors = {queued: '#a2b5ca', assigned: '#91c1ff', in_progress: '#ffd477',
+  covered: '#55e3b6', needs_retry: '#ff927b', uncertain: '#ddbbff'};
 const worldSize = 4000;
+const schoolOverview = {zoneId: 'F-SCHOOL-1', bounds: [-260, -850, 3120, 470]};
 const visuals = new CityMapVisuals();
 
 class SpatialGrid {
@@ -189,8 +194,6 @@ async function prepareGeometry() {
     groups.set(feature.id, parts);
     if (i % 16 === 0) await yieldFrame();
   }
-  pointRecords = points.features.filter(point => point.properties.point_type !== 'region_reference' ||
-    !hiddenZoneIds.has(point.properties.region_id));
   await visuals.prepare(visibleZoneParts, roads, colors);
   rebuildZones();
 }
@@ -210,6 +213,7 @@ async function ensureBuildings() {
 function resize() {
   const box = canvas.getBoundingClientRect();
   const ratio = Math.min(2, devicePixelRatio || 1);
+  if (!box.width || !box.height) return;
   if (box.width === state.width && box.height === state.height && ratio === state.ratio) return;
   state.ox += (box.width - state.width) / 2;
   state.oy += (box.height - state.height) / 2;
@@ -231,10 +235,6 @@ function schedule() {
 }
 function scheduleMarkers() {
   if (!state.frame) state.frame = requestAnimationFrame(drawFrame);
-}
-function visiblePoint(point) {
-  const mode = $('point-mode').value;
-  return mode === 'all' || (mode === 'verified' && point.properties.execution_enabled === true);
 }
 function addMarkerSample(record, previous, angle, at, delay, historyMs) {
   const sample = {at, position: record.position_m, angle};
@@ -301,27 +301,28 @@ function drawBase() {
       ctx.strokeText(f.properties.name, q[0], q[1]); ctx.fillText(f.properties.name, q[0], q[1]);
     }
   }
-  ctx.lineWidth = 1 / scale;
-  for (const point of pointRecords) {
-    if (!visiblePoint(point)) continue;
-    const [x, y] = point.geometry.coordinates;
-    if (x * scale + ox < -8 || x * scale + ox > width + 8 || y * scale + oy < -8 || y * scale + oy > height + 8) continue;
-    const access = point.properties.point_type === 'outdoor_access';
-    ctx.beginPath(); ctx.arc(x, y, (access ? 2 : 4) / scale, 0, Math.PI * 2);
-    ctx.fillStyle = point.properties.execution_enabled ? (access ? '#eeeef4' : '#ffde69') : '#8293a4';
-    ctx.strokeStyle = point.properties.execution_enabled ? '#253c56' : '#dbe4ec'; ctx.fill(); ctx.stroke();
+  if ($('layer-points').checked) {
+    ctx.lineWidth = 1 / scale;
+    ctx.fillStyle = '#ffde69'; ctx.strokeStyle = '#253c56';
+    for (const point of points.features) {
+      const [x, y] = point.geometry.coordinates;
+      if (x * scale + ox < -8 || x * scale + ox > width + 8 || y * scale + oy < -8 || y * scale + oy > height + 8) continue;
+      ctx.beginPath(); ctx.arc(x, y, 4 / scale, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
   }
   drawProbes();
   ctx.lineWidth = 2 / scale;
-  for (const id of missionZones) {
+  for (const id of previewZones.length ? previewZones : missionZones) {
     for (const part of groups.get(id) || []) {
       ctx.fillStyle = '#6de1bc20'; ctx.strokeStyle = '#6de1bca6';
       ctx.fill(part.path, 'evenodd'); ctx.stroke(part.path);
     }
   }
-  if (state.selected && (state.selected.properties.object_type !== 'traffic_probe' || $('layer-probes').checked)) {
+  if (state.selected) {
     ctx.strokeStyle = '#83f7d2'; ctx.lineWidth = 3 / scale;
     if (state.selected.geometry.type === 'Point') {
+      const layer = state.selected.properties.object_type === 'traffic_probe' ? 'layer-probes' : 'layer-points';
+      if (!$(layer).checked) return;
       const [x, y] = state.selected.geometry.coordinates;
       ctx.beginPath(); ctx.arc(x, y, 8 / scale, 0, Math.PI * 2); ctx.stroke();
     } else for (const part of groups.get(state.selected.id) || []) ctx.stroke(part.path);
@@ -353,18 +354,39 @@ function drawDroneTrail(context, drone, now, head) {
   strokeTo(head, end);
   context.restore();
 }
+function dronePoses(now) {
+  return liveDrones.filter(drone => drone.airborne === true ||
+    (drone.name === locatedDrone?.name && now < locatedDrone.until)).map(drone => ({
+    drone, ...(drone.airborne === true ? markerAt(drone, now, droneDelay) : {position: drone.position_m})
+  }));
+}
+
+function hitDrone(point, now) {
+  let name, nearest = 17;
+  dronePoses(now).forEach(({drone, position: [x, y]}, index) => {
+    if (!drone.airborne) return;
+    const dx = (point[0] - x) * state.scale, dy = (point[1] - y) * state.scale;
+    const distance = Math.hypot(dx, dy);
+    const onLabel = dx >= 14 && dx <= 14 + drone.name.length * 9 && Math.abs(dy - (index * 18 - 15)) < 8;
+    if (onLabel && nearest > 10) { name = drone.name; nearest = 10; }
+    if (distance < nearest) { name = drone.name; nearest = distance; }
+  });
+  return name;
+}
+
 function drawDrones(context, now) {
   const {scale} = state;
-  const visible = liveDrones.filter(drone => drone.airborne === true ||
-    (drone.name === locatedDrone?.name && now < locatedDrone.until));
-  const poses = visible.map(drone => drone.airborne === true
-    ? markerAt(drone, now, droneDelay) : {position: drone.position_m});
-  visible.forEach((drone, index) => {
-    if (droneTrailActive(drone, now)) drawDroneTrail(context, drone, now, poses[index].position);
-  });
-  visible.forEach((drone, index) => {
-    const {position: [x, y], angle} = poses[index];
+  const poses = dronePoses(now);
+  for (const {drone, position} of poses) {
+    if (droneTrailActive(drone, now)) drawDroneTrail(context, drone, now, position);
+  }
+  poses.forEach(({drone, position: [x, y], angle}, index) => {
     context.save(); context.translate(x, y); context.scale(1 / scale, 1 / scale);
+    if (drone.name === cameraDrone) {
+      context.beginPath(); context.arc(0, 0, 15, 0, Math.PI * 2);
+      context.fillStyle = '#142b37bd'; context.fill();
+      context.strokeStyle = '#dcfbef'; context.lineWidth = 2; context.stroke();
+    }
     context.beginPath();
     if (Number.isFinite(angle)) {
       // 地图 X 向右、Y 向下，箭头沿实际水平速度方向旋转。
@@ -386,15 +408,9 @@ function drawProbes() {
   const {scale, ox, oy, width, height} = state;
   for (const feature of probeRecords) {
     const p = feature.properties, [x, y] = feature.geometry.coordinates;
-    const pad = p.far_m * scale + 16;
+    const pad = 16;
     if (x * scale + ox < -pad || x * scale + ox > width + pad || y * scale + oy < -pad || y * scale + oy > height + pad) continue;
     ctx.save(); ctx.translate(x, y); ctx.rotate(p.yaw_deg * Math.PI / 180);
-    if ($('layer-probe-coverage').checked || state.selected?.id === feature.id) {
-      const angle = p.half_fov_deg * Math.PI / 180;
-      ctx.beginPath(); ctx.arc(0, 0, p.far_m, -angle, angle);
-      ctx.arc(0, 0, p.near_m, angle, -angle, true); ctx.closePath();
-      ctx.fillStyle = '#087c9826'; ctx.strokeStyle = '#087c98'; ctx.lineWidth = 1 / scale; ctx.fill(); ctx.stroke();
-    }
     ctx.scale(1 / scale, 1 / scale);
     ctx.beginPath(); ctx.moveTo(6, 0); ctx.lineTo(-3, -3); ctx.lineTo(-3, 3); ctx.closePath();
     ctx.fillStyle = '#7ad2df'; ctx.strokeStyle = '#17313e'; ctx.lineWidth = 1; ctx.fill(); ctx.stroke();
@@ -508,6 +524,37 @@ function drawPursuitTrail(context, position) {
   context.strokeStyle = abnormalColors.vehicle; context.lineWidth = 1.5 / state.scale;
   context.lineCap = 'round'; context.lineJoin = 'round'; context.stroke(); context.restore();
 }
+function setSearchCoverage(records) {
+  if (patrolRoads !== records) {
+    patrolRoads = records;
+    scheduleMarkers();
+  }
+  if (!records.length || patrolRoadRequest) return;
+  patrolRoadRequest = loadJSON('roads/uav_road_network.json').then(data => {
+    patrolRoadPaths = new Map(data.edges.map(edge => {
+      const line = new Path2D();
+      edge.polyline_xy_m.forEach(([x, y], index) => index ? line.lineTo(x, y) : line.moveTo(x, y));
+      return [edge.id, line];
+    }));
+    scheduleMarkers();
+  }).catch(() => { patrolRoadRequest = null; });
+}
+
+function drawSearchCoverage(context, scale) {
+  if (!patrolRoadPaths || !patrolRoads.length) return;
+  context.save();
+  context.lineCap = context.lineJoin = 'round';
+  for (const edge of patrolRoads) {
+    const line = patrolRoadPaths.get(edge.id);
+    if (!line) continue;
+    context.strokeStyle = patrolRoadColors[edge.status] || patrolRoadColors.queued;
+    context.lineWidth = (edge.status === 'queued' ? 2 : 3) / scale;
+    context.setLineDash(edge.status === 'queued' ? [4 / scale, 4 / scale] : []);
+    context.stroke(line);
+  }
+  context.restore();
+}
+
 function drawFrame(now) {
   state.frame = 0;
   const tracked = ready ? trackedVehicle(now) : null;
@@ -523,14 +570,28 @@ function drawFrame(now) {
   if (!ready) return;
   const {ratio, scale, ox, oy} = state;
   context.setTransform(ratio * scale, 0, 0, ratio * scale, ratio * ox, ratio * oy);
+  drawSearchCoverage(context, scale);
   drawDrones(context, now);
   drawAbnormal(context, now, tracked);
   if (tracked) {
     drawPursuitTrail(context, position);
     drawAbnormalTarget(context, tracked, now);
   }
+  if (locatedEvidence) drawEvidencePin(context);
   if (cameraMoved || tracked?.movingUntil > now || liveDrones.some(drone => droneTrailActive(drone, now)) ||
       abnormalTargets.some(target => target.movingUntil > now)) scheduleMarkers();
+}
+function drawEvidencePin(context) {
+  const {point: [x, y]} = locatedEvidence;
+  context.save(); context.translate(x, y); context.scale(1 / state.scale, 1 / state.scale);
+  context.beginPath(); context.arc(0, 0, 14, 0, Math.PI * 2);
+  context.strokeStyle = '#ffd187'; context.lineWidth = 2.5; context.stroke();
+  context.beginPath(); context.moveTo(-20, 0); context.lineTo(-14, 0); context.moveTo(14, 0); context.lineTo(20, 0);
+  context.moveTo(0, -20); context.lineTo(0, -14); context.moveTo(0, 14); context.lineTo(0, 20); context.stroke();
+  context.font = '600 12px system-ui'; context.textAlign = 'left'; context.lineJoin = 'round';
+  context.lineWidth = 4; context.strokeStyle = '#172936'; context.strokeText('线索位置', 18, -12);
+  context.fillStyle = '#ffd187'; context.fillText('线索位置', 18, -12);
+  context.restore();
 }
 function zoom(factor, x = state.width / 2, y = state.height / 2) {
   const wx = (x - state.ox) / state.scale, wy = (y - state.oy) / state.scale;
@@ -566,15 +627,16 @@ function spawnZoneAt([x, y]) {
 }
 
 function hitAt(x, y) {
-  const radius = 8 / state.scale;
   if ($('layer-probes').checked) {
     const probe = probeRecords.map(f => ({f, distance: Math.hypot(f.geometry.coordinates[0] - x, f.geometry.coordinates[1] - y)}))
       .filter(p => p.distance < 10 / state.scale).sort((a, b) => a.distance - b.distance)[0];
     if (probe) return probe.f;
   }
-  const point = pointRecords.filter(visiblePoint).map(f => ({f, distance: Math.hypot(f.geometry.coordinates[0] - x, f.geometry.coordinates[1] - y)}))
-    .filter(p => p.distance < radius).sort((a, b) => a.distance - b.distance)[0];
-  if (point) return point.f;
+  if ($('layer-points').checked) {
+    const point = points.features.map(f => ({f, distance: Math.hypot(f.geometry.coordinates[0] - x, f.geometry.coordinates[1] - y)}))
+      .filter(p => p.distance < 8 / state.scale).sort((a, b) => a.distance - b.distance)[0];
+    if (point) return point.f;
+  }
   if (!$('layer-zones').checked) return null;
   const category = $('category').value;
   const candidates = zoneIndex.query(x, y).filter(p => (!category || p.feature.properties.category === category) &&
@@ -585,7 +647,6 @@ function hitAt(x, y) {
   const hit = candidates.find(p => ctx.isPointInPath(p.path, x, y, 'evenodd'));
   ctx.restore(); return hit?.feature || null;
 }
-const statusNames = {static_verified: '静态核验通过', reference_only: '仅定位参考'};
 function showFeature(feature, center = false) {
   state.selected = feature; const target = $('object-detail'); target.replaceChildren();
   window.dispatchEvent(new CustomEvent('map:selection', {detail: {feature}}));
@@ -594,17 +655,14 @@ function showFeature(feature, center = false) {
   const title = document.createElement('strong'); title.textContent = feature.properties.name; target.append(title);
   const id = document.createElement('span'); id.textContent = feature.id; target.append(id);
   const fields = {category: '类型', subtype: '二级标签', environment: '环境', area_m2: '面积 m²',
-    point_type: '点位用途', position_status: '核验状态', execution_enabled: '静态执行',
     xyz_m: 'UE XYZ（米）', label_xy_m: '标签 XY（米）', region_id: '所属区域', host_region_id: '所在街区',
     junction: '所属路口', region: '地图分区', xy_m: 'UE XY（米）', yaw_deg: '朝向（度）',
-    near_m: '感知近界（米）', far_m: '感知远界（米）', half_fov_deg: '半视场角（度）', ground_z_m: '地面高度（米）'};
+    ground_z_m: '地面高度（米）'};
   const dl = document.createElement('dl');
   for (const [key, label] of Object.entries(fields)) {
     let value = feature.properties[key];
     if (value === undefined || value === null) continue;
     if (key === 'category') value = categoryNames.get(value) || value;
-    if (key === 'position_status') value = statusNames[value] || value;
-    if (typeof value === 'boolean') value = value ? '是（仍需实时复核）' : '否';
     if (Array.isArray(value)) value = value.map(v => typeof v === 'number' ? v.toFixed(3) : v).join(', ');
     if (key === 'area_m2') value = Number(value).toFixed(1);
     const field = document.createElement('div');
@@ -613,11 +671,7 @@ function showFeature(feature, center = false) {
     field.append(dt, dd); dl.append(field);
   }
   target.append(dl);
-  if (feature.properties.object_type === 'traffic_probe') {
-    const note = document.createElement('p');
-    note.textContent = '箭头表示感知朝向，扇形表示逻辑感知范围。此处展示增量包布设信息，运行时是否启用尚未读取。';
-    target.append(note);
-  }
+  window.missionBriefingView?.appendZoneDetails(target, feature.id);
   const nearby = feature.properties.nearby_graph_edge_ids;
   if (nearby?.length) {
     const note = document.createElement('p'); note.textContent = `15米内邻近道路分段 ${nearby.length} 条；此关联仅表示空间邻近。`; target.append(note);
@@ -640,6 +694,7 @@ function resultButton(feature) {
   const small = document.createElement('small'); small.textContent = feature.id; button.append(small);
   button.onclick = () => {
     if (feature.properties.object_type === 'traffic_probe') $('layer-probes').checked = true;
+    else if (feature.geometry.type === 'Point') $('layer-points').checked = true;
     showFeature(feature, true);
   }; return button;
 }
@@ -656,17 +711,17 @@ $('fit').onclick = () => {
   fit();
 };
 $('zoom-in').onclick = () => zoom(1.5); $('zoom-out').onclick = () => zoom(1 / 1.5);
-$('category').onchange = rebuildZones; $('point-mode').onchange = schedule;
+$('category').onchange = rebuildZones;
 $('export').onclick = exportSelection;
 $('search').oninput = () => {
   const query = $('search').value.trim().toLowerCase(); const target = $('results'); target.replaceChildren();
   if (!query || !ready) return;
   const visibleZones = zones.features.filter(zone => !hiddenZoneIds.has(zone.id));
-  const matches = [...visibleZones, ...pointRecords, ...probeRecords].filter(f => [f.id, f.properties.name, f.properties.junction].some(v => String(v || '').toLowerCase().includes(query)));
+  const matches = [...visibleZones, ...points.features, ...probeRecords].filter(f => [f.id, f.properties.name, f.properties.junction].some(v => String(v || '').toLowerCase().includes(query)));
   for (const f of matches.slice(0, 30)) target.append(resultButton(f));
   if (!matches.length) target.textContent = '没有匹配对象。';
 };
-for (const layer of ['base', 'zones', 'roads', 'probes', 'probe-coverage']) $(`layer-${layer}`).onchange = schedule;
+for (const layer of ['base', 'zones', 'roads', 'probes', 'points']) $(`layer-${layer}`).onchange = schedule;
 $('layer-buildings').onchange = async () => {
   if ($('layer-buildings').checked) {
     try { await ensureBuildings(); } catch (error) { $('layer-buildings').checked = false; $('object-detail').textContent = error.message; }
@@ -698,6 +753,10 @@ canvas.onpointerup = event => {
     const point = worldAt(event);
     if (pickHandler) { pickHandler(point); return; }
     const now = performance.now();
+    if (locatedEvidence?.id && Math.hypot(point[0] - locatedEvidence.point[0], point[1] - locatedEvidence.point[1]) * state.scale < 19 &&
+        window.missionBriefingView?.focusCase(locatedEvidence.id)) return;
+    const drone = hitDrone(point, now);
+    if (drone) { window.dispatchEvent(new CustomEvent('map:drone', {detail: drone})); return; }
     const tracked = trackedVehicle(now);
     const targets = tracked ? [...abnormalTargets.filter(target => target.id !== tracked.id), tracked] : abnormalTargets;
     const target = targets.map(target => {
@@ -737,11 +796,8 @@ async function initialize() {
   }
   CityMapVisuals.legend(zones.categories, $('legend'));
   $('loading').textContent = '正在建立地图缓存…'; await prepareGeometry();
-  const verifiedPoints = pointRecords.filter(point => point.properties.execution_enabled === true).length;
-  $('point-mode').options[0].textContent = `仅静态核验点（${verifiedPoints}）`;
-  $('point-mode').options[1].textContent = `全部点位（${pointRecords.length}，含定位参考）`;
   ready = true;
-  for (const id of ['search', 'category', 'point-mode', 'layer-buildings']) $(id).disabled = false;
+  for (const id of ['search', 'category', 'layer-points', 'layer-buildings']) $(id).disabled = false;
   $('loading').hidden = true; fit();
   window.dispatchEvent(new Event('map:ready'));
 }
@@ -750,11 +806,37 @@ background = new Image(); background.src = './assets/city-map.png'; background.o
 background.onerror = () => { $('loading').textContent = '无法读取城区底图，请保留完整的 Web 文件夹。'; };
 window.liveMap = {
   setPursuit,
+  setSearchCoverage,
+  showSchoolOverview() {
+    if (!ready) return;
+    resize();
+    const [left, top, right, bottom] = schoolOverview.bounds;
+    state.scale = Math.min(state.width / (right - left), state.height / (bottom - top));
+    state.ox = state.width / 2 - (left + right) / 2 * state.scale;
+    state.oy = state.height / 2 - (top + bottom) / 2 * state.scale;
+    const school = zones.features.find(feature => feature.id === schoolOverview.zoneId);
+    if (school) showFeature(school);
+    else schedule();
+  },
   followPursuit() { pursuitFollowing = true; pursuitLocated = false; if (pursuitSnapshot) setPursuit(pursuitSnapshot); },
   setTraffic(records) { trafficTargets = records; scheduleMarkers(); },
   setMissionZones(ids) {
     if (ids.length === missionZones.length && ids.every((id, index) => id === missionZones[index])) return;
     missionZones = ids;
+    schedule();
+  },
+  setPreviewZones(ids) {
+    previewZones = ids;
+    const parts = ids.flatMap(id => groups.get(id) || []);
+    if (ready && parts.length) {
+      resize();
+      const [x0, y0, x1, y1] = boundsOf(parts.flatMap(({bounds: [left, top, right, bottom]}) =>
+        [[left, top], [right, bottom]]));
+      state.scale = Math.min(5, state.width / (x1 - x0 + 120), state.height / (y1 - y0 + 120));
+      state.ox = state.width / 2 - (x0 + x1) / 2 * state.scale;
+      state.oy = state.height / 2 - (y0 + y1) / 2 * state.scale;
+      pursuitFollowing = false;
+    }
     schedule();
   },
   centerTraffic(id) {
@@ -796,13 +878,15 @@ window.liveMap = {
     const feature = zones?.features.find(zone => zone.id === id);
     if (feature) showFeature(feature, center);
   },
-  centerEvidence(point) {
+  centerEvidence(point, id) {
     if (!ready || !Array.isArray(point) || point.length < 2 || !point.slice(0, 2).every(Number.isFinite)) return;
     pursuitFollowing = false;
+    locatedEvidence = {point, id};
+    window.dispatchEvent(new Event('workspace:show-map'));
+    resize();
     state.scale = Math.max(state.scale, 2.5);
     state.ox = state.width / 2 - point[0] * state.scale;
     state.oy = state.height / 2 - point[1] * state.scale;
-    window.dispatchEvent(new Event('workspace:show-map'));
     schedule();
   },
   setPendingPoint(point) { pendingPoint = point; scheduleMarkers(); },
@@ -824,19 +908,27 @@ window.liveMap = {
     scheduleMarkers();
   },
   isReady: () => ready,
-  centerDrone(name) {
+  setCameraDrone(name) {
+    if (cameraDrone === name) return;
+    cameraDrone = name;
+    scheduleMarkers();
+  },
+  centerDrone(name, minimumScale = 6) {
     const drone = liveDrones.find(record => record.name === name);
     if (!drone || !ready) return;
+    pursuitFollowing = false;
+    resize();
     const now = performance.now();
     locatedDrone = drone.airborne === true ? null : {name, until: now + droneLocateMs};
     if (locatedDrone) setTimeout(scheduleMarkers, droneLocateMs);
     const [x, y] = drone.airborne === true ? markerAt(drone, now, droneDelay).position : drone.position_m;
-    state.scale = Math.max(state.scale, 6);
+    state.scale = Math.max(state.scale, minimumScale);
     state.ox = state.width / 2 - x * state.scale;
     state.oy = state.height / 2 - y * state.scale;
     schedule();
   }
 };
+window.addEventListener('mission:reset', () => { locatedEvidence = null; scheduleMarkers(); });
 fit();
 
 if (location.protocol === 'file:') {

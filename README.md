@@ -82,7 +82,7 @@ zones/functional_zones.json    城市功能区与设施边界
 zones/zone_catalog.json        供模型读取的区域目录
 objects/buildings.json        建筑轮廓与高度
 objects/task_points.json      任务点与道路接入信息
-objects/traffic_probes.json   交通探头位置与感知范围
+objects/traffic_probes.json   交通探头位置与朝向
 ```
 
 `zones/zone_catalog.json` 是供模型读取的静态目录，由同目录下的脚本生成：

@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw, ImageFont
 LOG_TIMEZONE = timezone(timedelta(hours=8))
 # 仅在仿真巡查使用，较低分数的框仍需与曝光时的场景人物唯一匹配。
 SIMULATION_PERSON_CONFIDENCE = 0.45
+SIMULATION_PATIENT_MATCH_MARGIN_M = 1.0
 SIMULATION_PERSON_ID = re.compile(r"(patient|armed_person)_[0-9]+")
 SIMULATION_DESCRIPTIONS = {
     "patient": "画面中的人员已与仿真场景登记的救助对象匹配。",
@@ -126,13 +127,16 @@ def capture_person_matches(frame, detections, width, height):
             if person["movement_m"] > 2.0:
                 continue
             px, py, pz = person["center_m"]
+            # 倒地时身体沿地面展开，病人的画面位置需要更宽的关联余量。
+            margin_m = SIMULATION_PATIENT_MATCH_MARGIN_M if person["person_id"].startswith("patient_") else 0.85
+            margin_m += person["movement_m"] / 2
             for offset in (-0.85, 0, 0.85):
                 depth, rightward, downward = _rotate((px - cx, py - cy, cz - pz - offset), inverse)
                 if depth <= 0:
                     continue
                 u, v = width / 2 + focal * rightward / depth, height / 2 + focal * downward / depth
                 dx, dy = max(left - u, 0, u - right), max(top - v, 0, v - bottom)
-                margin = focal * (0.85 + person["movement_m"] / 2) / depth
+                margin = focal * margin_m / depth
                 if math.hypot(dx, dy) <= margin:
                     candidates.add(person["person_id"])
                     break

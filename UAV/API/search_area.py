@@ -11,6 +11,7 @@ from numbers import Real
 from pathlib import Path
 import sys
 import time
+from uuid import uuid4
 
 from PIL import Image
 from shapely.geometry import LineString
@@ -21,11 +22,11 @@ if not __package__:
     __package__ = "UAV.API"
 
 from ..runtime.airsim_client import AirSimClient
-from ..runtime.airsim_state import WorldFrame, vector
-from ..runtime.flight_control import FlightControl
+from ..runtime.airsim_state import AirSimFleet, WorldFrame, vector
+from ..runtime.flight_control import FlightControl, vehicle_lock
 from ..runtime.kill_trees import CameraTreeFilter
 from ..utils.plan_flight_path import _default_graph, _flight_graph, plan_flight_path
-from ..utils.plan_search_path import plan_search_path
+from ..utils.plan_search_path import assign_search_sorties, plan_search_path, prepare_search
 from ..utils.select_UAV import _reserve_UAV
 
 DEFAULT_OUTPUT = Path(__file__).resolve().parents[2] / "output" / "temp"
@@ -48,6 +49,7 @@ class CameraFrame:
     height: int
     seconds: float
     people: tuple = ()
+    captured_at_ms: int | None = None
 
     def ground_radius(self, fov, ground_z):
         """下视画面在水平地面上的保守内切半径，适用于任意航向。"""
@@ -70,19 +72,28 @@ class CameraFrame:
 class SearchCapture:
     """巡查途中按累计里程下视拍照，保存原图及曝光位置。"""
 
-    def __init__(self, directory, name, origin, scale, client_factory=None, *, object_offset=None):
+    def __init__(self, directory, name, origin, scale, client_factory=None, *, object_offset=None,
+                 resume=False, notify=None):
         self.directory, self.name = Path(directory), name
         self.origin, self.scale = origin, scale
         self.capture_directory = self.directory / "capture"
         self.capture_directory.mkdir(exist_ok=True)
         self.camera = "bottom_center"
         self.camera_fov = None
+        self.notify = notify
         self.client = (client_factory or AirSimClient)(timeout=15)
         self.object_offset = object_offset
         self.people_client = (client_factory or AirSimClient)(timeout=0.15) if object_offset is not None else None
         self.tree_filter = CameraTreeFilter(self.client, name)
         self.images = 0
         self.records = {}
+        if resume:
+            for filename, folder in (("frame.json", self.capture_directory), ("events.json", self.directory),
+                                     ("coverage.json", self.capture_directory)):
+                manifest = folder / filename
+                if manifest.exists():
+                    self.records[filename] = json.loads(manifest.read_text(encoding="utf-8"))
+            self.images = len(self.records.get("frame.json", []))
 
     def write_records(self, path, records):
         temporary = path.with_suffix(".part")
@@ -122,12 +133,14 @@ class SearchCapture:
         self.tree_filter.refresh()
         people_before = self.person_positions()
         exposure_started = time.monotonic()
+        capture_started_ms = time.time_ns() // 1_000_000
         responses = self.client.call(
             "simGetImages",
             [{"camera_name": self.camera, "image_type": 0, "pixels_as_float": False, "compress": True}],
             self.name,
             False,
         )
+        captured_at_ms = (capture_started_ms + time.time_ns() // 1_000_000) // 2
         people_after = self.person_positions(people_before) if people_before else {}
         people = ()
         if time.monotonic() - exposure_started <= 1.25 and people_before.keys() == people_after.keys():
@@ -151,7 +164,7 @@ class SearchCapture:
             self.origin[2] - local[2] * self.scale,
         )
         return CameraFrame(bytes(raw), position, response["camera_orientation"], width, height,
-                           time.monotonic() - started, people)
+                           time.monotonic() - started, people, captured_at_ms)
 
     def save(self, frame, sample):
         with Image.open(io.BytesIO(frame.raw)) as image:
@@ -167,6 +180,7 @@ class SearchCapture:
         temporary.replace(path)
         record = {
             "image": filename, "position_m": frame.position, "edge_id": sample["edge_id"],
+            "drone_id": self.name, "captured_at_ms": frame.captured_at_ms,
             "camera_orientation_ned": frame.orientation, "camera_fov_deg": self.camera_fov,
             "people_at_capture": frame.people,
             "patrol_distance_m": sample["patrol_distance_m"], "sample_xy_m": sample["sample_xy_m"],
@@ -176,6 +190,18 @@ class SearchCapture:
         self.records["frame.json"] = records
         self.images += 1
         logger.info("巡查照片已保存", extra={"search_frame_saved": True})
+        if self.notify is not None:
+            self.notify("search_frame_saved")
+
+    def cover_edge(self, edge_id, first_image):
+        images = [frame["image"] for frame in self.records["frame.json"][first_image:]]
+        entry = {"edge_id": edge_id, "drone_id": self.name, "images": images}
+        coverage = [*self.records.get("coverage.json", []), entry]
+        self.write_records(self.capture_directory / "coverage.json", coverage)
+        self.records["coverage.json"] = coverage
+        logger.info("巡查道路取证已保存", extra={"covered_edge": entry})
+        if self.notify is not None:
+            self.notify("search_edge_completed", **entry)
 
     def preflight(self, *, reclaim_stale=False):
         # 用起飞前的一帧实测分辨率、挂载偏移和取图耗时。
@@ -197,7 +223,7 @@ class SearchCapture:
 
 
 class PatrolSampler:
-    def __init__(self, pipeline, camera, drone_position, ground_at, camera_worker, writer):
+    def __init__(self, pipeline, camera, drone_position, ground_at, camera_worker, writer, *, report_edges=False):
         self.pipeline = pipeline
         self.camera = camera
         self.camera_offset = math.dist(camera.position[:2], drone_position[:2])
@@ -208,6 +234,7 @@ class PatrolSampler:
         self.saves = deque()
         self.covered_edges = set()
         self.distance = 0.0
+        self.report_edges = report_edges
 
     def _drain_saves(self):
         while self.saves and (self.saves[0].done() or len(self.saves) >= _SAVE_BUFFER):
@@ -236,6 +263,7 @@ class PatrolSampler:
         if radius <= 0:
             raise RuntimeError(f"{edge_id} 的下视覆盖不足，请检查相机或提高巡查高度")
         spacing = 2 * radius * (1 - OVERLAP)
+        first_image = self.pipeline.images
         samples = max(1, math.ceil(length / spacing))
         step = length / samples
         # 每张负责一个等长的小段，起点、终点和转弯都落在某张照片负责的范围内。
@@ -272,6 +300,9 @@ class PatrolSampler:
             self.camera_seconds = max(frame.seconds, self.camera_seconds * 0.9, 0.01)
             self.saves.append(self.writer.submit(self.pipeline.save, frame, sample))
         advance(length, speed)
+        if self.report_edges:
+            self.finish()
+            self.pipeline.cover_edge(edge_id, first_image)
         self.covered_edges.add(edge_id)
         self.distance += length
 
@@ -342,123 +373,217 @@ def _patrol_edge(points, edge_lookup):
     raise RuntimeError("巡查路径与道路拓扑边不一致，无法确定道路编号")
 
 
-def search_area(
-    target,
-    flight_height,
-    flight_speed=30.0,
-    *,
-    max_height=60.0,
-    output_dir=None,
-    by_drone=None,
-) -> None:
-    """三维导航接入街区、沿道路巡查拍照，完成后返航降落。
+def search_area(target, flight_height, flight_speed=30.0, *, max_height=60.0,
+                output_dir=None, by_drone=None, excluded_drone_ids=(), on_event=None):
+    """按区域自动派机，巡查取证后返航。
 
-    flight_height是相对起飞地面的巡查高度；max_height是导航最大
-    当地离地高度，默认60米。target仅需zone_id，由select_UAV实时选机。
-    巡查拍照间距按地面覆盖自动计算。
-    搜索期间下视RGB相机隐藏树木，停止拍照或异常退出时清理隐藏设置。
-    创建照片目录后发布包含capture_directory的日志事件，返回值为None。
-    output_dir指定本次巡查的保存目录；不传时使用项目output/temp，照片写入capture子目录。
+    zone_id沿用单区域接口。zone_ids启动联合巡查，并返回逐路段覆盖和飞行异常。
+    联合巡查可传区域到输出路径的映射，或传父目录以按区域分别保存照片。
     """
-    height, speed = _positive(flight_height, "flight_height"), _positive(
-        flight_speed, "flight_speed"
-    )
-    cap = _positive(max_height, "max_height")
-    if not isinstance(target, dict) or set(target) != {"zone_id"}:
-        raise ValueError("target仅接受zone_id")
+    if not isinstance(target, dict) or set(target) not in ({"zone_id"}, {"zone_ids"}):
+        raise ValueError("target需要zone_id或zone_ids")
+    options = (flight_height, flight_speed, max_height, by_drone or {})
+    if "zone_ids" in target:
+        scope = prepare_search(target["zone_ids"])
+        if isinstance(output_dir, dict):
+            if set(output_dir) != set(scope["centers"]):
+                raise ValueError("联合巡查输出路径须与区域对应")
+            directories = {zone: Path(directory) for zone, directory in output_dir.items()}
+        else:
+            parent = DEFAULT_OUTPUT / uuid4().hex[:12] if output_dir is None else Path(output_dir)
+            directories = {zone: parent / zone for zone in scope["centers"]}
+        if len({directory.resolve() for directory in directories.values()}) != len(directories):
+            raise ValueError("联合巡查的每个区域需要独立的输出目录")
+        return _joint_search(scope, directories, options, excluded_drone_ids, on_event)
+    directory = DEFAULT_OUTPUT if output_dir is None else Path(output_dir)
+    _search_regions([(target, directory, None)], None, *options, on_event=on_event)
+
+
+def _joint_search(scope, directories, options, excluded, on_event):
+    """分配架次，并在飞行线程退出后重排尚未取证的道路。"""
+    by_id = {road["id"]: dict(road, status="queued", drone_id=None, images=[]) for road in scope["edges"]}
+    excluded = set(excluded)
+    flight_errors = []
+
+    def publish(event):
+        if on_event is not None:
+            on_event(event)
+
+    def update(roads, status, drone_id=None, **details):
+        for road in roads:
+            road.update(status=status, drone_id=drone_id, **details)
+        if roads:
+            publish({"type": "search_progress", "edges": [dict(road) for road in roads]})
+
+    def fly(name, jobs):
+        def notify(event):
+            if event["type"] == "search_edge_completed":
+                update([by_id[event["edge_id"]]], "covered", name, images=event["images"])
+                return
+            if event["type"] == "search_started":
+                update(jobs[event["zone_id"]], "in_progress", name)
+            publish(event)
+
+        regions = [({"zone_id": zone}, directories[zone], [road["id"] for road in roads])
+                   for zone, roads in jobs.items()]
+        _search_regions(regions, name, *options, on_event=notify)
+
+    pending = list(by_id.values())
+    # 并发巡查共享飞行图，提前加载避免首批架次重复构建静态缓存。
+    _flight_graph()
+    speed = _positive(options[1], "flight_speed")
+    while pending:
+        candidates = [drone for drone in AirSimFleet().read() if drone["name"] not in excluded]
+        busy = {drone["name"] for drone in candidates if vehicle_lock(drone["name"]).locked()}
+        fleet = [drone for drone in candidates if drone["available"] and drone["name"] not in busy]
+        if not fleet and busy:
+            time.sleep(1.0)
+            continue
+        sorties = assign_search_sorties(pending, scope["centers"], fleet, speed, options[3])
+        if not sorties:
+            break
+        for name, jobs in sorties.items():
+            update([road for roads in jobs.values() for road in roads], "assigned", name)
+        with ThreadPoolExecutor(len(sorties), thread_name_prefix="joint-search") as workers:
+            flights = {name: workers.submit(fly, name, jobs) for name, jobs in sorties.items()}
+            for name, future in flights.items():
+                try:
+                    future.result()
+                except Exception as error:
+                    excluded.add(name)
+                    flight_errors.append({"drone_id": name, "message": str(error)})
+                    update([road for roads in sorties[name].values() for road in roads
+                            if road["status"] != "covered"], "needs_retry")
+        pending = [road for road in pending if road["status"] != "covered"]
+    update(pending, "needs_retry")
+    return {"edges": list(by_id.values()), "flight_errors": flight_errors}
+
+
+def _search_regions(regions, drone_id, flight_height, flight_speed, max_height, by_drone, *, on_event=None):
+    defaults = {"flight_height": flight_height, "flight_speed": flight_speed, "max_height": max_height}
+    height, speed, cap = (_positive(value, key) for key, value in defaults.items())
     with AirSimClient() as client:
-        name, lock = _reserve_UAV(target["zone_id"])
-        pipeline = flight = None
+        if drone_id is None:
+            name, lock = _reserve_UAV(regions[0][0]["zone_id"])
+        else:
+            name, lock = drone_id, vehicle_lock(drone_id)
+            if not lock.acquire(blocking=False):
+                raise RuntimeError(f"{name}已有任务正在执行")
+        flight = None
         failure = None
         try:
             profile = (by_drone or {}).get(name, {})
             height = _positive(profile.get("flight_height", height), "flight_height")
             speed = _positive(profile.get("flight_speed", speed), "flight_speed")
             cap = _positive(profile.get("max_height", cap), "max_height")
-            logger.info("搜索无人机已选定", extra={"selected_drone_id": name})
             frame = WorldFrame(client)
+            if drone_id is not None and not any(
+                item["name"] == name and item["available"] for item in AirSimFleet().read(frame=frame)
+            ):
+                raise RuntimeError(f"{name}未在起飞点待命，无法执行联合巡查")
+            logger.info("搜索无人机已选定", extra={"selected_drone_id": name})
+            if on_event is not None:
+                on_event({"type": "drone_selected", "drone_id": name, "zone_id": regions[0][0]["zone_id"]})
             world, _, origin = frame.vehicle(name)
-            # 选机时已确认无人机在基地待命。
             ground = frame.ground_z(world, name, remember=True)
             altitude = ground + height
             base = frame.home(name)
             home = (*base[:2], ground + min(height, cap))
 
-            def make_plan(start):
-                segments = plan_search_path(start, target, altitude, cap, speed)
-                return _complete_plan(segments, target, base, home, cap, speed)
-
-            plan = make_plan(world)
-            directory = DEFAULT_OUTPUT if output_dir is None else Path(output_dir)
-            directory.mkdir(parents=True, exist_ok=True)
-            pipeline = SearchCapture(directory, name, origin, frame.scale, object_offset=frame.world_offset())
-            logger.info("搜索照片目录已创建", extra={
-                "capture_directory": pipeline.capture_directory.resolve(),
-            })
-            # 此时已持有 _reserve_UAV 返回的跨进程独占锁，可以回收旧进程的残留会话。
-            camera = pipeline.preflight(reclaim_stale=True)
             flight = FlightControl(client, frame, name, origin)
-            flight.prepare()
-            actual = _world_xyz(client, name, origin, frame.scale)
-            if math.dist(actual, plan["segments"][0][0][0][:3]) > 0.1:
-                plan = make_plan(actual)
-            plan["drone_id"] = name
-            plan["capture_profile"] = {
-                "camera_fov_deg": pipeline.camera_fov, "image_size": [camera.width, camera.height],
-                "target_overlap": OVERLAP, "initial_acquire_seconds": camera.seconds,
-            }
-            route_file = pipeline.capture_directory / "route.json"
-            pipeline.write_records(route_file, plan)
-
             graph = _default_graph()
             node_positions = frozenset(graph.node_points)
             edge_lookup = {}
             for edge, edge_id in zip(graph.edges, graph.edge_ids):
                 for points in (edge.points, tuple(reversed(edge.points))):
-                    edge_lookup.setdefault((points[0], points[-1]), []).append(
-                        (edge_id, LineString(points))
-                    )
-            with ThreadPoolExecutor(1, thread_name_prefix="search-camera") as grabber, \
-                    ThreadPoolExecutor(1, thread_name_prefix="search-writer") as writer:
-                sampler = PatrolSampler(pipeline, camera, world, _flight_graph().ground_near,
-                                        grabber, writer)
-                searching = False
-                for points, patrol in plan["segments"]:
-                    if not patrol:
-                        flight.fly_route(points)
-                        continue
-                    for chunk in _patrol_chunks(points, node_positions, edge_lookup):
-                        if not searching:
-                            searching = True
-                            logger.info("无人机开始区域搜索", extra={"search_started": True})
-                        sampler.fly_route(flight, chunk, _patrol_edge(chunk, edge_lookup))
-                sampler.finish()
-            pipeline.close()
-            actual = _world_xyz(client, name, origin, frame.scale)
-            plan["return_path"] = _return_path(actual, home, cap, speed)
-            pipeline.write_records(route_file, plan)
-            flight.fly_route(plan["return_path"])
+                    edge_lookup.setdefault((points[0], points[-1]), []).append((edge_id, LineString(points)))
+
+            def position():
+                return _world_xyz(client, name, origin, frame.scale)
+
+            last_capture = last_route = last_plan = None
+            for target, directory, edge_ids in regions:
+                def notify(kind, zone_id=target["zone_id"], **fields):
+                    if on_event is not None:
+                        on_event({"type": kind, "zone_id": zone_id, "drone_id": name, **fields})
+
+                segments = plan_search_path(position(), target, altitude, cap, speed, edge_ids=edge_ids)
+                plan = _complete_plan(segments, target, base, home, cap, speed)
+                directory.mkdir(parents=True, exist_ok=True)
+                pipeline = SearchCapture(directory, name, origin, frame.scale,
+                                         object_offset=frame.world_offset(), resume=edge_ids is not None, notify=notify)
+                try:
+                    logger.info("搜索照片目录已创建", extra={
+                        "capture_directory": pipeline.capture_directory.resolve(), "search_zone_id": target["zone_id"],
+                    })
+                    notify("capture_directory", capture_directory=str(pipeline.capture_directory.resolve()))
+                    camera = pipeline.preflight(reclaim_stale=True)
+                    if not flight.controlling:
+                        flight.prepare()
+                    actual = position()
+                    if math.dist(actual, plan["segments"][0][0][0][:3]) > 0.1:
+                        segments = plan_search_path(actual, target, altitude, cap, speed, edge_ids=edge_ids)
+                        plan = _complete_plan(segments, target, base, home, cap, speed)
+                    plan["drone_id"] = name
+                    if edge_ids is not None:
+                        plan["edge_ids"] = edge_ids
+                        plan["planned_return_path"] = plan.pop("return_path")
+                    plan["capture_profile"] = {
+                        "camera_fov_deg": pipeline.camera_fov, "image_size": [camera.width, camera.height],
+                        "target_overlap": OVERLAP, "initial_acquire_seconds": camera.seconds,
+                    }
+                    route_file = pipeline.capture_directory / "route.json"
+                    if edge_ids is not None and route_file.exists():
+                        attempt = 2
+                        while (pipeline.capture_directory / f"route-{attempt}.json").exists():
+                            attempt += 1
+                        route_file = pipeline.capture_directory / f"route-{attempt}.json"
+                    pipeline.write_records(route_file, plan)
+                    with (ThreadPoolExecutor(1, thread_name_prefix="search-camera") as grabber,
+                          ThreadPoolExecutor(1, thread_name_prefix="search-writer") as writer):
+                        sampler = PatrolSampler(pipeline, camera, actual, _flight_graph().ground_near,
+                                                grabber, writer, report_edges=edge_ids is not None)
+                        searching = False
+                        for points, patrol in plan["segments"]:
+                            if not patrol:
+                                flight.fly_route(points)
+                                continue
+                            for chunk in _patrol_chunks(points, node_positions, edge_lookup):
+                                if not searching:
+                                    searching = True
+                                    logger.info("无人机开始区域搜索", extra={
+                                        "search_started": True, "search_zone_id": target["zone_id"],
+                                    })
+                                    notify("search_started")
+                                sampler.fly_route(flight, chunk, _patrol_edge(chunk, edge_lookup))
+                        sampler.finish()
+                    if not sampler.covered_edges or edge_ids is not None and set(edge_ids) != sampler.covered_edges:
+                        raise RuntimeError("巡查未完成所有分配的路段")
+                    last_capture, last_route, last_plan = pipeline, route_file, plan
+                except BaseException as error:
+                    try:
+                        pipeline.log("events.json", {
+                            "type": "flight_error", "error": str(error), "diagnostics": flight.diagnostics,
+                        })
+                    except Exception:
+                        pass
+                    raise
+                finally:
+                    pipeline.close()
+
+            last_plan["return_path"] = _return_path(position(), home, cap, speed)
+            last_capture.write_records(last_route, last_plan)
+            flight.fly_route(last_plan["return_path"])
             flight.land(base[:2], speed=min(2.0, speed))
-            if pipeline.images == 0:
-                raise RuntimeError("巡查未保存任何照片，本次搜索未完成")
         except BaseException as error:
             failure = error
-            if pipeline is not None:
+            if drone_id is not None and flight is not None and flight.controlling and isinstance(error, Exception):
                 try:
-                    pipeline.log("events.json", {
-                        "type": "flight_error", "error": str(error),
-                        "diagnostics": flight.diagnostics if flight is not None else {},
-                    })
-                except Exception:
-                    pass
+                    flight.return_home(cap, speed)
+                except Exception as return_error:
+                    failure = RuntimeError(f"{error}；{name}返航未确认：{return_error}")
         finally:
             try:
-                if pipeline is not None:
-                    try:
-                        pipeline.close()
-                    except Exception as error:
-                        if failure is None:
-                            failure = error
                 if flight is not None:
                     try:
                         flight.stop()
@@ -469,6 +594,7 @@ def search_area(
                 lock.release()
         if failure is not None:
             raise failure
+        return name
 
 
 if __name__ == "__main__":

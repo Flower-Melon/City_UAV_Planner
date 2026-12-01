@@ -90,7 +90,6 @@
     $('abnormal-zone-name').textContent = currentZone?.properties.name || '尚未选择';
     $('abnormal-zone-hint').textContent = currentZone ? '可自动布置，也可在地图上指定位置' : '在地图上点击目标街区';
     $('abnormal-cancel').hidden = !picking;
-    for (const button of document.querySelectorAll('[data-escape-target]')) button.disabled = busy || !online;
     for (const button of document.querySelectorAll('[data-person-action-target]')) {
       const id = button.dataset.personActionTarget;
       const target = targets.find(item => item.id === id);
@@ -169,15 +168,11 @@
         });
         row.append(button, more, menu);
         if (target.kind === 'vehicle') {
-          const escape = document.createElement('button'); escape.type = 'button';
-          escape.dataset.escapeTarget = target.id;
-          escape.textContent = '启动逃逸';
-          escape.onclick = () => void runJob('escape', {target_id: target.id});
           const follow = document.createElement('button'); follow.type = 'button';
           follow.dataset.pursuitTarget = target.id;
           follow.textContent = '开始追踪';
           follow.onclick = () => void runJob('pursue', {target_id: target.id});
-          menu.append(escape, follow);
+          menu.append(follow);
         } else if (personActions[target.kind]) {
           const {route, label} = personActions[target.kind];
           const action = document.createElement('button'); action.type = 'button';
@@ -186,7 +181,7 @@
           action.setAttribute('aria-label', `${label} ${names[target.kind]} ${target.id}`);
           action.onclick = () => {
             select(target.id);
-            void runJob(route, {target_id: target.id});
+            if (!window.missionBriefingView?.focusTarget(target.id, true)) void runJob(route, {target_id: target.id});
           };
           menu.append(action);
         }
@@ -257,7 +252,7 @@
     controls();
   }
   async function runJob(route, data) {
-    if (busy || personBusy(data.target_id)) return;
+    if (busy || personBusy(data.target_id) || route === 'pursue' && pursuitActive()) return;
     cancelPick();
     if (route === 'pursue' || isPersonAction(route)) data = {...data, flight: window.getMissionFlightSettings()};
     const operation = {route, data: {request_id: crypto.randomUUID(), ...data}};
@@ -265,7 +260,7 @@
     controls();
     message(route === 'spawn' ? `正在生成${names[data.kind]}，请等待仿真返回…`
       : route === 'escape' ? '正在切换车辆路线…'
-      : route === 'pursue' ? '正在检查可用于追踪的无人机…'
+      : route === 'pursue' ? '正在准备追踪，机队就绪后车辆将自动逃逸…'
       : route === 'deliver' ? '正在提交送药请求…'
       : route === 'subdue' ? '正在提交处置请求…'
       : route === 'remove' ? `正在移除 ${data.target_id}…` : '正在设置车辆行为…');
@@ -316,8 +311,9 @@
           message(`已移除：${job.result.target_id}`);
         } else {
           selected = job.result.target_id; clearFrame();
+          if (route === 'pursue' && job.result.pursuit) window.pursuitView?.open(job.result.pursuit);
           message(job.result.warning || (route === 'escape' ? '车辆已启动逃逸。'
-            : route === 'pursue' ? '正在调度追踪，可在「机队」查看追踪镜头。'
+            : route === 'pursue' ? '追踪请求已受理，请查看主视图。'
             : route === 'spawn'
             ? `已在${job.result.zone_name}添加${names[data.kind]}。` : '车辆行为已更新。'), !!job.result.warning);
         }
@@ -418,9 +414,6 @@
   sceneKind.onchange = controls;
   sceneAdd.onclick = () => addScene(sceneKind.value);
   scenePlace.onclick = () => pickPosition(sceneKind.value);
-  window.vehiclePursuit = {escape: id => runJob('escape', {target_id: id}),
-    start: id => runJob('pursue', {target_id: id}),
-    get active() { return !!pursuitActive(); }, get busy() { return busy; }, get online() { return online; }};
   window.addEventListener('keydown', event => { if (event.key === 'Escape' && picking) $('abnormal-cancel').click(); });
   window.addEventListener('abnormal:select', event => { $('abnormal-tab').click(); select(event.detail.id); });
   window.addEventListener('map:selection', event => {
