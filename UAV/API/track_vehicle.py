@@ -32,7 +32,9 @@ FOLLOW_SECONDS = 40.0
 FORMATION_DISTANCE_M = 24.0
 FORMATION_GRACE_S = 1.5
 VISUAL_MAX_AGE_S = 4.0
-PURSUIT_TIMEOUT_S = 120.0
+ESCAPE_SLOW_AFTER_S = 60.0
+ESCAPE_SLOW_INTERVAL_S = 15.0
+ESCAPE_SPEED_LIMITS_KMH = (80.0, 60.0, 40.0)
 CAPTURE_PERIOD_S = 0.20
 ROLES = (('lead', -28, -20, 32), ('scout', 49, 26, 43), ('wing', -5, 61, 57))
 CAMERA_SCRIPT = Path(__file__).resolve().parents[1] / 'runtime' / 'pursuit_camera.py'
@@ -278,6 +280,7 @@ def _track_vehicle(vehicle_id, observer_id, stop, *, on_frame=None, auto_observe
     motion_client = AirSimClient(timeout=5)
     motion_stop = threading.Event()
     motion_pool = motion = None
+    escape_speed_limit = None
 
     def publish():
         summary['drone_states'] = [drone.state() for drone in drones]
@@ -307,6 +310,8 @@ def _track_vehicle(vehicle_id, observer_id, stop, *, on_frame=None, auto_observe
             elif initial['intercept_state'] == 'stopped':
                 # 已截停的目标继续使用原逃逸路线。
                 ue_request(client, 'behavior', vehicle_id=vehicle_id, behavior='speeding')
+            else:
+                ue_request(client, 'escape_speed', vehicle_id=vehicle_id, limit_kmh=None)
             summary['escape_started'] = True
             initial = _camera_request(client, session, vehicle_id=vehicle_id, views=[])['target']
         if stop.is_set():
@@ -320,7 +325,9 @@ def _track_vehicle(vehicle_id, observer_id, stop, *, on_frame=None, auto_observe
         last_frame = next_log = 0.0
         last_capture = {}
         brake_deadline = None
-        pursuit_deadline = time.monotonic() + PURSUIT_TIMEOUT_S
+        # 追踪机自定义速度较低时降低前几档，保留逃逸速度下限。
+        second_fastest_kmh = sorted((drone.speed for drone in drones), reverse=True)[1] * 3.6
+        escape_speed_scale = min(1.0, second_fastest_kmh / 100.0)
         summary['status'] = 'tracking'
         publish()
         print(json.dumps({'vehicle_id': vehicle_id, 'roles': {d.role: d.name for d in drones}}), flush=True)
@@ -332,9 +339,6 @@ def _track_vehicle(vehicle_id, observer_id, stop, *, on_frame=None, auto_observe
                 started = time.monotonic()
                 if motion.done():
                     motion.result()
-                if brake_deadline is None and started >= pursuit_deadline:
-                    summary.update(outcome='timeout', error='追踪超时，未满足截停条件')
-                    break
                 phases = [(drone.name, drone.phase, drone.in_position) for drone in drones]
                 views = [name for name, phase, _ in phases if phase != 'waiting']
                 available = [name for name, _, in_position in phases if in_position]
@@ -353,7 +357,8 @@ def _track_vehicle(vehicle_id, observer_id, stop, *, on_frame=None, auto_observe
                 xy = target['position_m'][:2]
                 travelled += math.dist(last_xy, xy)
                 last_xy = xy
-                summary.update(target=target, elapsed_s=target['last_seen_s'] - pursuit.started,
+                elapsed = target['last_seen_s'] - pursuit.started
+                summary.update(target=target, elapsed_s=elapsed,
                                travelled_m=travelled, active_camera=sample['camera'],
                                target_visible=sample['visible'],
                                formation_size=len(available), formation_seconds=round(pursuit.follow_seconds, 2),
@@ -372,9 +377,17 @@ def _track_vehicle(vehicle_id, observer_id, stop, *, on_frame=None, auto_observe
                         break
                     if time.monotonic() >= brake_deadline:
                         raise RuntimeError('未能确认异常车辆已停稳')
-                elif complete and not stop.is_set():
-                    ue_request(client, 'intercept', vehicle_id=vehicle_id)
-                    brake_deadline = time.monotonic() + 15.0
+                elif not stop.is_set():
+                    if complete:
+                        ue_request(client, 'intercept', vehicle_id=vehicle_id)
+                        brake_deadline = time.monotonic() + 15.0
+                    elif target['escaping'] and elapsed >= ESCAPE_SLOW_AFTER_S:
+                        tier = min(int((elapsed - ESCAPE_SLOW_AFTER_S) / ESCAPE_SLOW_INTERVAL_S),
+                                   len(ESCAPE_SPEED_LIMITS_KMH) - 1)
+                        limit = max(ESCAPE_SPEED_LIMITS_KMH[-1], ESCAPE_SPEED_LIMITS_KMH[tier] * escape_speed_scale)
+                        if escape_speed_limit is None or limit < escape_speed_limit:
+                            escape_speed_limit = limit
+                            ue_request(client, 'escape_speed', vehicle_id=vehicle_id, limit_kmh=limit)
                 publish()
                 if on_frame is None and started >= next_log:
                     print(json.dumps({'status': summary['status'], 'visible': sample['visible'],
@@ -394,6 +407,11 @@ def _track_vehicle(vehicle_id, observer_id, stop, *, on_frame=None, auto_observe
             if motion_pool is not None:
                 motion_pool.shutdown(wait=True)
             motion_error = motion.exception() if motion is not None else None
+            if escape_speed_limit is not None:
+                try:
+                    ue_request(client, 'escape_speed', vehicle_id=vehicle_id, limit_kmh=None)
+                except Exception:
+                    logger.exception('恢复车辆逃逸速度失败')
             try:
                 if on_frame is not None and summary['position_updates']:
                     _camera_request(client, session, operation='close')
@@ -417,7 +435,7 @@ def _track_vehicle(vehicle_id, observer_id, stop, *, on_frame=None, auto_observe
             motion_client.close()
             client.close()
 
-    summary['status'] = {'intercepted': 'complete', 'timeout': 'failed'}.get(summary.get('outcome'), 'stopped')
+    summary['status'] = 'complete' if summary.get('outcome') == 'intercepted' else 'stopped'
     publish()
     return summary
 

@@ -1,4 +1,4 @@
-"""将本地目标图片分为正常、病人、持刀人员，返回类别和中文说明。"""
+"""分析本地目标图片，返回类别和中文说明。"""
 
 import base64
 import json
@@ -14,23 +14,30 @@ if not __package__:
 from .utils.client import create_client, error_message, read_settings
 
 PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "search_vision.txt"
+PERSON_STATUSES = ("patient", "armed_person")
+GENERAL_STATUSES = ("normal", *PERSON_STATUSES)
 
 
 class VisionAnalyzer:
     @staticmethod
-    def _validate_analysis(value):
-        """校验大模型返回的三类目标标识和中文说明。"""
+    def _validate_analysis(value, statuses=GENERAL_STATUSES):
+        """校验大模型返回的目标标识和中文说明。"""
         if (not isinstance(value, dict) or set(value) != {"status", "description"}
-                or value["status"] not in ("normal", "patient", "armed_person")
+                or value["status"] not in statuses
                 or not isinstance(value["description"], str) or not value["description"].strip()
                 or len(value["description"]) > 2000):
-            raise ValueError("视觉结果需要status（normal、patient或armed_person）和非空description")
+            raise ValueError(f"视觉结果需要status（{'、'.join(statuses)}）和非空description")
         return value
 
     # 加载视觉提示词并准备可复用的模型连接，可注入已有客户端和模型。
     # 自行创建的连接由本实例负责关闭；此处不上传图片。
-    def __init__(self, client=None, model=None):
+    def __init__(self, client=None, model=None, *, simulation=False):
         self.prompt = PROMPT_PATH.read_text(encoding="utf-8")
+        self.statuses = PERSON_STATUSES if simulation else GENERAL_STATUSES
+        if simulation:
+            self.prompt += "\n本次送检对象属于上述两类之一。根据图片从 patient、armed_person 中选择一类。"
+        else:
+            self.prompt += "\n画面中未发现上述两类异常或无法辨认时，返回 normal 并说明可见情况。"
         self.owns_client = client is None
         self.api = "responses"
         if client is None:
@@ -58,7 +65,7 @@ class VisionAnalyzer:
             width, height = image.size
         encoded = base64.b64encode(path.read_bytes()).decode("ascii")
         question = (
-            f"图片尺寸{width}×{height}像素。请将主要目标标识为normal、patient或armed_person，"
+            f"图片尺寸{width}×{height}像素。请从{'、'.join(self.statuses)}中选择主要目标的类别，"
             "返回status和description，不返回坐标。"
             + (f"\n{context}" if context else "")
         )
@@ -90,7 +97,7 @@ class VisionAnalyzer:
         text = output.strip()
         if text.startswith("```json\n") and text.endswith("\n```"):
             text = text[8:-4]
-        return self._validate_analysis(json.loads(text))
+        return self._validate_analysis(json.loads(text), self.statuses)
 
     # 释放本实例创建的模型连接，保留外部注入连接的所有权。
     # 无返回值；应在该实例的图片请求全部结束后调用。

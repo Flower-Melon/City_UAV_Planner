@@ -5,15 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>城市无人机巡查平台</title>
   <link rel="stylesheet" href="./css/styles.css?v=20261201-map-layers">
-  <link rel="stylesheet" href="./css/mission.css?v=20261201-pursuit-start">
-  <link rel="stylesheet" href="./css/dock.css?v=20261201-map-layers">
+  <link rel="stylesheet" href="./css/mission.css?v=20261202-person-review">
+  <link rel="stylesheet" href="./css/dock.css?v=20261202-scene-inspector">
   <script src="./js/map.js?v=20261201-map-layers" defer></script>
   <script src="./js/airsim.js?v=20261201-pursuit-start" defer></script>
   <script src="./js/traffic.js?v=20261201-pursuit-start" defer></script>
-  <script src="./js/briefing.js?v=20261201-pursuit-start" defer></script>
+  <script src="./js/briefing.js?v=20261202-person-review" defer></script>
   <script src="./js/workspace.js?v=20261201-map-home" defer></script>
   <script src="./js/llm.js?v=20261201-case-review" defer></script>
-  <script src="./js/abnormal.js?v=20261201-pursuit-start" defer></script>
+  <script src="./js/abnormal.js?v=20261202-scene-inspector" defer></script>
 </head>
 <body>
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -267,9 +267,26 @@
               <p id="abnormal-empty" class="muted">选择街区后查看现场目标。</p>
             </section>
             <div class="scene-inspector">
-              <p id="scene-preview-empty" class="dock-placeholder">选择街区目标后查看现场画面。</p>
+              <p id="scene-preview-empty" class="dock-placeholder">从街区目标列表选择要查看的对象。</p>
+              <section id="scene-detail" class="scene-detail" aria-labelledby="scene-detail-name" hidden>
+                <header class="scene-detail-heading">
+                  <h2 id="scene-detail-name"></h2>
+                  <span id="scene-detail-status" class="scene-detail-status"></span>
+                </header>
+                <dl class="scene-facts">
+                  <div id="scene-detail-behavior-row" hidden><dt>车辆行为</dt><dd id="scene-detail-behavior"></dd></div>
+                  <div id="scene-detail-speed-row" hidden><dt>车速 <small>km/h</small></dt><dd id="scene-detail-speed"></dd></div>
+                  <div><dt>位置 <small>X / Y · m</small></dt><dd id="scene-detail-position"></dd></div>
+                </dl>
+                <p id="scene-detail-error" class="scene-detail-error" hidden></p>
+                <div class="scene-detail-actions">
+                  <button id="scene-detail-action" class="dock-primary" type="button"></button>
+                  <button id="scene-detail-locate" type="button">地图定位</button>
+                  <button id="scene-detail-remove" class="abnormal-remove" type="button">移除目标</button>
+                </div>
+              </section>
               <section id="abnormal-camera-panel" class="camera-panel" aria-label="异常目标实时监控" hidden>
-                <div class="camera-heading"><h2>异常目标视角</h2><div class="camera-controls"><button id="abnormal-camera-expand" type="button" aria-haspopup="dialog" aria-controls="abnormal-camera-dialog" aria-expanded="false" title="放大实时画面">放大</button></div></div>
+                <div class="camera-heading"><h2>现场画面</h2><div class="camera-controls"><button id="abnormal-camera-expand" type="button" aria-haspopup="dialog" aria-controls="abnormal-camera-dialog" aria-expanded="false" title="放大实时画面">放大</button></div></div>
                 <div class="camera-view"><img id="abnormal-image" alt="所选异常目标的仿真实时画面" hidden><div id="abnormal-camera-message" class="camera-placeholder" role="status">选择一个已生成目标以查看画面</div></div>
               </section>
             </div>
@@ -345,8 +362,8 @@
     <div id="briefing-history-reports" class="briefing-event-list"></div>
   </dialog>
   <dialog id="abnormal-camera-dialog" class="camera-dialog" aria-label="放大的异常目标实时监控"></dialog>
-  <dialog id="llm-image-dialog" class="llm-image-dialog">
-    <div class="section-heading"><h2>异常照片</h2><button id="llm-image-close" type="button">关闭</button></div>
+  <dialog id="llm-image-dialog" class="llm-image-dialog" aria-labelledby="llm-image-title">
+    <div class="section-heading"><h2 id="llm-image-title">异常照片</h2><button id="llm-image-close" type="button">关闭</button></div>
     <div id="llm-image-detail"></div>
   </dialog>
 </body>

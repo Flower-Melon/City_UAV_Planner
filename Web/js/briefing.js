@@ -40,8 +40,10 @@
     const key = item.review ? `${sessionId}:${item.id}:${item.event_id}` : null;
     if (view.reviewKey === key) return;
     view.reviewKey = key;
+    view.openManualReview = null;
     view.review.replaceChildren();
     if (!key) return;
+    const manual = item.review_mode === 'manual';
     const submit = async (status, ...buttons) => {
       for (const button of buttons) button.disabled = true;
       status.textContent = '正在提交。';
@@ -49,19 +51,44 @@
       try {
         const response = await fetch('/api/llm/briefing/action', {
           method: 'POST', headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(45000),
-          body: JSON.stringify({session_id: sessionId, case_id: item.id, event_id: item.event_id})
+          body: JSON.stringify({session_id: sessionId, case_id: item.id, event_id: item.event_id,
+            ...(manual && {confirmation: 'manual'})})
         });
         const result = await response.json();
         if (!response.ok) throw Error(result.error || '暂时无法提交，请查看通报。');
         status.textContent = '已确认派机，进展将在本卡片更新。';
         if (result.pursuit) window.pursuitView?.open(result.pursuit);
         window.dispatchEvent(new Event('mission:action'));
+        return true;
       } catch (error) {
         status.textContent = error.name === 'TimeoutError' ? '提交状态待确认，请查看本卡片的最新进展。' : error.message;
         status.classList.add('briefing-warning');
         for (const button of buttons) button.disabled = false;
+        return false;
       }
     };
+    if (manual) {
+      view.openManualReview = () => {
+        view.manual = true;
+        const footer = element('div', 'briefing-actions briefing-review briefing-image-review');
+        const status = element('p', '', '请核对原图中的目标和处置方式。');
+        status.setAttribute('role', 'status');
+        const confirm = action('人工确认' + item.review, async () => {
+          if (await submit(status, confirm) && footer.isConnected && dialog.open) dialog.close();
+        }, 'briefing-confirm');
+        confirm.disabled = true;
+        footer.append(status, confirm);
+        const {dialog, image} = showPersonPhoto(item, footer);
+        void image.decode().then(() => {
+          image.parentElement.style.setProperty('--review-image-ratio', image.naturalWidth / image.naturalHeight);
+          confirm.disabled = false;
+        }, () => {
+          status.textContent = '原图加载失败，请重新打开照片。';
+          status.classList.add('briefing-warning');
+        });
+      };
+      return;
+    }
     if (item.kind === 'vehicle') {
       const status = element('p', 'briefing-meta');
       status.setAttribute('role', 'status');
@@ -105,6 +132,7 @@
     if (entry.image.bbox) {
       const [left, top, right, bottom] = entry.image.bbox;
       const box = element('div', 'llm-anomaly-box');
+      box.classList.toggle('llm-anomaly-area', entry.image.bbox_source === 'frame_projection');
       Object.assign(box.style, {left: left / 10 + '%', top: top / 10 + '%',
         width: (right - left) / 10 + '%', height: (bottom - top) / 10 + '%'});
       frame.append(box);
@@ -112,21 +140,36 @@
     return frame;
   }
 
-  function personEvidence(entry) {
+  function showPersonPhoto(entry, footer = null) {
+    const dialog = $('llm-image-dialog');
+    const frame = photo(entry);
+    dialog.querySelector('h2').textContent = entry.title;
+    $('llm-image-detail').replaceChildren(frame, element('p', '', personDescription(entry)), ...(footer ? [footer] : []));
+    dialog.showModal();
+    return {dialog, image: frame.querySelector('img')};
+  }
+
+  function personDescription(entry) {
+    const modelReviewed = entry.visual_status === 'confirmed' || entry.review_mode === 'manual' || entry.action?.confirmation === 'manual';
+    return modelReviewed ? '视觉判断 · ' + entry.description : entry.description;
+  }
+
+  function personEvidence(entry, view) {
     const body = element('div', 'briefing-person');
     if (entry.image?.url) {
-      const preview = action('查看原图', () => {
-        $('llm-image-dialog').querySelector('h2').textContent = entry.title;
-        $('llm-image-detail').replaceChildren(photo(entry), element('p', '', entry.description));
-        $('llm-image-dialog').showModal();
+      const label = entry.review_mode === 'manual' ? '查看原图并复核' : '查看原图';
+      const preview = action(label, () => {
+        if (view.openManualReview) view.openManualReview();
+        else showPersonPhoto(entry);
       });
       preview.className = 'briefing-photo';
-      preview.replaceChildren(photo(entry, true), element('span', '', '查看原图'));
+      preview.setAttribute('aria-label', label);
+      preview.replaceChildren(photo(entry, true), element('span', '', label));
       body.append(preview);
     }
     const source = [entry.image?.drone, entry.image?.at && '发现于 ' + clock.format(entry.image.at)].filter(Boolean).join(' · ');
     if (source) body.append(element('p', 'briefing-meta', source));
-    if (entry.description) body.append(element('p', '', entry.description));
+    if (entry.description) body.append(element('p', '', personDescription(entry)));
     if (entry.location_error) body.append(element('p', 'briefing-warning', entry.location_error));
     if (entry.action?.drone) body.append(element('p', 'briefing-meta', `执行无人机 ${entry.action.drone}`));
     if (entry.action?.error) body.append(element('p', 'briefing-warning', entry.action.error));
@@ -170,7 +213,8 @@
     view.name.textContent = item.title;
     view.time.dateTime = new Date(item.at).toISOString();
     view.time.textContent = clock.format(item.at);
-    view.meta.textContent = item.isCase ? [item.where, item.action?.label, item.pursuit?.title || item.status]
+    view.meta.textContent = item.isCase ? [item.where, item.action?.confirmation === 'manual' && '人工确认',
+      item.action?.label, item.pursuit?.title || item.status]
       .filter(Boolean).join(' · ') : item.meta || '';
     view.meta.hidden = !view.meta.textContent;
     const evidence = view.evidence;
@@ -187,7 +231,7 @@
       return;
     }
     if (item.kind === 'person') {
-      evidence.replaceChildren(personEvidence(item));
+      evidence.replaceChildren(personEvidence(item, view));
     } else {
       const contents = [];
       if (item.record) {
@@ -240,6 +284,10 @@
     });
   }
 
+  function awaitingReview(item) {
+    return !!item.review || !item.action && ['pending', 'unconfirmed'].includes(item.visual_status);
+  }
+
   function renderTimeline(feed) {
     cases = feed.cases || [];
     aliases = feed.aliases || {};
@@ -252,7 +300,7 @@
     const flow = (feed.events || []).filter(event => !event.subject)
       .map(event => ({...event, key: 'event:' + event.id, sequence: event.id}));
     const active = item => item.pursuit?.latest && item.pursuit.active ? 1 : 0;
-    const priority = item => active(item) ? 2 : item.review ? 1 : 0;
+    const priority = item => active(item) ? 2 : awaitingReview(item) ? 1 : 0;
     const records = [...cases.map(entry => ({...entry, key: entry.id, sequence: entry.event_id, isCase: true})), ...flow]
       .sort((a, b) => priority(b) - priority(a) || b.sequence - a.sequence);
     const keys = new Set(records.map(item => item.key));
@@ -280,7 +328,7 @@
       if (view.note.textContent !== note) view.note.textContent = note;
       view.note.hidden = !note;
       updateReview(view, item);
-      if (item.review) {
+      if (awaitingReview(item)) {
         firstReview ??= item.key;
         pending.push(view.card);
       } else rows.push(view.card);
@@ -625,8 +673,9 @@
     },
     focusTarget(id, forReview = false) {
       if (!id) return false;
-      const entry = cases.find(item => (item.target_id === id || item.person_id === id) &&
-        (!forReview || item.review || item.action || item.pursuit));
+      const matches = cases.filter(item => item.target_id === id || item.person_id === id);
+      const entry = matches.find(item => item.target_id || item.action || item.pursuit) ||
+        matches.find(item => !forReview || awaitingReview(item) || item.visual_status === 'confirmed');
       return !!entry && showItem(entry.id);
     }
   };

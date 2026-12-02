@@ -26,6 +26,8 @@ if __name__ == "__main__" and not __package__:
 
 
 BEHAVIORS = ("speeding", "wrong_way", "mixed")
+NORMAL_TRAFFIC_WAIT_S = 1.2
+NORMAL_TRAFFIC_PASS_M = 24.0
 
 
 def set_vehicle_behavior(vehicle_id, behavior) -> None:
@@ -34,7 +36,7 @@ def set_vehicle_behavior(vehicle_id, behavior) -> None:
     vehicle_id: spawn_vehicle 返回的 ID。
     behavior: speeding（超速）/ wrong_way（逆向超速）/ mixed（持续超速、偶尔逆行）。
     mixed 从顺向超速开始，间隔18至30秒短暂逆行4至7秒，逆行时保持相同目标车速。
-    速度仍受弯道、道路净空和交通限制。
+    弯道和道路净空仍会限制速度；普通车持续阻挡时采用仿真通行处理。
     未知 ID、未由本接口管理的对象、无效行为或通信失败均抛出异常。
     """
     if not isinstance(vehicle_id, str) or re.fullmatch(r"abnormal_vehicle_[0-9]{2,}", vehicle_id) is None:
@@ -155,6 +157,7 @@ class Motion:
         self.behavior = "speeding"
         self.behavior_seconds = 0.0
         self.intercept_state = None
+        self.escape_speed_limit_kmh = None
         self.safe_offset = 0.0
         self.guard = "None"
         self._random = random.Random()
@@ -174,6 +177,7 @@ class Motion:
         self.behavior = behavior
         self.behavior_seconds = 0.0
         self.intercept_state = None
+        self.escape_speed_limit_kmh = None
         if behavior == "mixed":
             self._reset_mixed()
 
@@ -188,9 +192,11 @@ class Motion:
 
     def intention(self):
         mode = self._advance_mixed() if self.behavior == "mixed" else self.behavior
-        speed = self.settings["speeding_speed_kmh"] / 3.6
+        speed_kmh = self.settings["speeding_speed_kmh"]
+        if self.escape_speed_limit_kmh is not None:
+            speed_kmh = min(speed_kmh, self.escape_speed_limit_kmh)
         offset = -self.settings["wrong_way_offset_m"] if mode == "wrong_way" else 0.0
-        return speed, offset
+        return speed_kmh / 3.6, offset
 
     def steering_for(self, dt, speed_cap, offset):
         s = self.settings
@@ -351,14 +357,18 @@ class World:
                 SOLID_OBJECTS, False, ignored, unreal.DrawDebugTrace.NONE, True)
             h = hit.to_tuple() if hit is not None else None
             obstacle = h[9] if h and h[0] else None
+            normal_traffic = (obstacle is not None and obstacle.actor_has_tag("CityVehicle")
+                              and not obstacle.actor_has_tag("CityAbnormalVehicle")
+                              and not obstacle.actor_has_tag("CityScriptAbnormalVehicle"))
             # 只跳过普通交通车；重新扫掠仍能发现车后方的墙体、行人等障碍。
-            if (ignore_normal_traffic and obstacle is not None
-                    and obstacle.actor_has_tag("CityVehicle")):
+            if ignore_normal_traffic and normal_traffic:
                 ignored.append(obstacle)
                 continue
             break
         self.clearance_guard = "TrafficOrObstacle"
-        if h and h[0] and h[10] is not None:
+        if normal_traffic:
+            self.clearance_guard = "NormalTraffic"
+        elif h and h[0] and h[10] is not None:
             if h[10].get_editor_property("mobility") == unreal.ComponentMobility.STATIC:
                 self.clearance_guard = "StaticObstacle"
         return max(0.0, h[3] / 100.0) if h and h[0] else length
@@ -416,6 +426,8 @@ class Vehicle:
         self.plan_timer = 0.0
         self.speed_cap = self.offset = 0.0
         self.ignore_normal_traffic = False
+        self.traffic_wait = self.traffic_pass_remaining = 0.0
+        self.traffic_limited = False
         self.error = None
         self.trail = deque([(self.motion.xy, self.motion.yaw, self.motion.steering)], maxlen=200)
         self.blocked_seconds = self.recovery_remaining = self.centering_remaining = 0.0
@@ -424,6 +436,10 @@ class Vehicle:
         if _within_bounds(xy, self.driving_bounds):
             return _context.footprint(xy, yaw)
         return None
+
+    @property
+    def skips_normal_traffic(self):
+        return self.ignore_normal_traffic or self.traffic_pass_remaining > 0
 
     def begin_escape(self, seed):
         model = self.motion
@@ -446,6 +462,7 @@ class Vehicle:
         model.progress = 0.0
         model.set_behavior("speeding")
         self.ignore_normal_traffic = True
+        self.traffic_wait = self.traffic_pass_remaining = 0.0
         self.recovery_remaining = self.centering_remaining = self.blocked_seconds = 0.0
         self.plan_timer = self.offset = 0.0
 
@@ -454,6 +471,7 @@ class Vehicle:
         if model.intercept_state is not None:
             return
         # 停车后即便遇到障碍也保持原地，避免自动倒车脱困。
+        self.traffic_wait = self.traffic_pass_remaining = 0.0
         self.recovery_remaining = self.centering_remaining = self.blocked_seconds = 0.0
         self.plan_timer = 0.0
         model.intercept_state = "braking" if model.speed > 0.0 else "stopped"
@@ -469,6 +487,8 @@ class Vehicle:
             if model.speed == 0.0:
                 model.intercept_state = "stopped"
             return
+        if not self.ignore_normal_traffic:
+            self.update_traffic_pass(travel, dt)
         if model.guard in ("Road", "StaticObstacle") and travel < 0.002:
             self.blocked_seconds += dt
         else:
@@ -479,6 +499,25 @@ class Vehicle:
             self.centering_remaining = 15.0
             self.blocked_seconds = 0.0
             model.speed = model.acceleration = 0.0
+
+    def update_traffic_pass(self, travel, dt):
+        model = self.motion
+        if self.traffic_pass_remaining > 0:
+            self.traffic_pass_remaining = max(0.0, self.traffic_pass_remaining - travel)
+            if self.traffic_pass_remaining == 0:
+                # 车身还与普通车重合时先继续驶离，避免重新启用检测后锁死。
+                free = _context.clearance(self.actor, model.xy, model.yaw, self.z + self.lift,
+                                          0.05, self.half_size, 0.0)
+                if free < 0.04 and _context.clearance_guard == "NormalTraffic":
+                    self.traffic_pass_remaining = 3.0
+                self.plan_timer = 0.0
+            return
+        traffic_blocked = model.guard == "NormalTraffic" or self.traffic_limited
+        self.traffic_wait = self.traffic_wait + dt if traffic_blocked else 0.0
+        if self.traffic_wait >= NORMAL_TRAFFIC_WAIT_S:
+            self.traffic_pass_remaining = NORMAL_TRAFFIC_PASS_M
+            self.traffic_wait = 0.0
+            self.plan_timer = 0.0
 
     def recover(self, dt):
         model = self.motion
@@ -500,7 +539,7 @@ class Vehicle:
         heading = math.atan2(xy[1] - model.xy[1], xy[0] - model.xy[0])
         free = _context.clearance(self.actor, model.xy, yaw, self.z + self.lift, travel + 0.03,
                                   self.half_size, 0.0, heading,
-                                  ignore_normal_traffic=self.ignore_normal_traffic)
+                                  ignore_normal_traffic=self.skips_normal_traffic)
         road_blocked = z is None or abs(z - self.z) > max(0.15, travel * 0.8)
         if road_blocked or free < travel + 0.02:
             model.guard = "Road" if road_blocked else getattr(_context, "clearance_guard", "TrafficOrObstacle")
@@ -527,7 +566,7 @@ class Vehicle:
             # 扫掠方向与车身朝向分开；弯道上的车身朝向并不等于位移方向。
             free = _context.clearance(self.actor, previous, previous_yaw, previous_z + self.lift,
                                       travel, self.half_size, model.settings["traffic_clearance_m"], heading,
-                                      ignore_normal_traffic=self.ignore_normal_traffic)
+                                      ignore_normal_traffic=self.skips_normal_traffic)
             if free < travel - 0.01:
                 return along + free, getattr(_context, "clearance_guard", "TrafficOrObstacle")
             previous, previous_yaw, previous_z = xy, yaw, z
@@ -551,6 +590,7 @@ class Vehicle:
                          key=lambda offset: (abs(offset - desired), abs(offset), offset))
         stopping = model.speed * model.speed / (2 * settings["braking_m_s2"]) + model.speed * 0.6 + 4
         best = (-1.0, 0.0, "Road")
+        traffic_ahead = False
         for offset in offsets:
             good = True
             for ahead in (max(3, model.speed * 0.25), max(6, model.speed * 0.5)):
@@ -564,11 +604,13 @@ class Vehicle:
                     break
             if good:
                 free, guard = self.path_clearance(stopping, self.speed_cap, offset)
+                traffic_ahead |= guard == "NormalTraffic"
                 if free > best[0]:
                     best = (free, offset, guard)
-                if guard not in ("Road", "StaticObstacle"):
+                if guard not in ("Road", "StaticObstacle", "NormalTraffic"):
                     break
         free, self.offset, model.guard = best
+        self.traffic_limited = traffic_ahead and free < stopping - 0.01
         if free < stopping - 0.01:
             self.speed_cap = min(self.speed_cap, math.sqrt(2 * settings["braking_m_s2"] *
                                       max(0, free - model.speed * 0.6 - 0.5)))
@@ -596,7 +638,7 @@ class Vehicle:
         heading = math.atan2(xy[1] - model.xy[1], xy[0] - model.xy[0]) if travel > 1e-7 else model.yaw
         free = _context.clearance(self.actor, model.xy, yaw, self.z + self.lift,
                                   travel + 0.03, self.half_size, margin, heading,
-                                  ignore_normal_traffic=self.ignore_normal_traffic)
+                                  ignore_normal_traffic=self.skips_normal_traffic)
         road_blocked = z is None or abs(z - self.z) > max(0.15, travel * 0.8)
         if road_blocked or free < travel + 0.02:
             model.blocked(dt, candidate[4])
@@ -769,7 +811,7 @@ def _execute(data):
     if name not in _vehicles or not valid(_vehicles[name].actor):
         raise ValueError("当前仿真中没有由本接口管理的车辆 " + str(name))
     vehicle = _vehicles[name]
-    if operation in ("behavior", "escape", "intercept") and vehicle.error:
+    if operation in ("behavior", "escape", "escape_speed", "intercept") and vehicle.error:
         raise RuntimeError("车辆运行时已停止：" + vehicle.error)
     if operation in ("behavior", "escape") and vehicle.motion.intercept_state == "braking":
         raise ValueError("车辆正在减速停车，请等待截停完成")
@@ -797,6 +839,15 @@ def _execute(data):
         if vehicle.ignore_normal_traffic:
             raise ValueError("该车辆已启动逃逸")
         vehicle.begin_escape(data.get("seed"))
+        return vehicle.snapshot()
+    if operation == "escape_speed":
+        limit = data["limit_kmh"]
+        if limit is not None and (type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0):
+            raise ValueError("逃逸限速需要为正数")
+        if limit is not None and not vehicle.ignore_normal_traffic:
+            raise ValueError("车辆尚未进入逃逸")
+        vehicle.motion.escape_speed_limit_kmh = limit
+        vehicle.plan_timer = 0.0
         return vehicle.snapshot()
     raise ValueError("未知异常车辆操作 " + str(operation))
 

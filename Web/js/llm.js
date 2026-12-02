@@ -176,6 +176,10 @@
       if (mission.coverage) {
         messages.running = mission.coverage.edges.every(edge => edge.status === 'covered')
           ? '道路取证已完成 · 正在完成返航与照片分析。' : '多区域联合巡查正在执行。';
+        if (mission.tasks.some(task => task.monitor.status === 'flying'))
+          messages.running += ' 高空监控机正在前往超速路口所在区域。';
+        else if (mission.traffic?.ground?.status === 'running' && !mission.tasks.some(task => task.monitor.status === 'hovering'))
+          messages.running += ' 路口探头正在监测超速。';
         messages.completed = '多区域搜索已完成。';
       }
       if (delivering)
@@ -191,7 +195,8 @@
           responses.some(response => response.status === 'responding' && response.phase === 'returning'))
         messages.running = '任务执行中 · 无人机正在返航降落。';
       if (mission.traffic?.active && ['completed', 'failed'].includes(mission.status))
-        messages[mission.status] += ' 空地联合车辆监测继续运行，可结束并复位。';
+        messages[mission.status] += mission.traffic.ground?.active && !mission.tasks.some(task => task.monitor.status === 'hovering')
+          ? ' 路口探头继续监测超速，可结束并复位。' : ' 车辆监测继续运行，可结束并复位。';
       const pursuit = mission.traffic?.pursuit;
       const pursuitMessage = {preparing: '正在调度追踪机队。',
         tracking: pursuit?.target?.intercept_state === 'braking' ? '异常车辆正在减速停车。' : '无人机正在协同追踪车辆。',

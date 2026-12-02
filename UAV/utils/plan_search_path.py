@@ -264,15 +264,19 @@ def prepare_search(zone_ids):
     return {"centers": {zone: area["center_m"] for zone, area in survey.items()}, "edges": list(roads.values())}
 
 
-def assign_search_sorties(roads, centers, fleet, speed, by_drone):
-    """按预计完工时间分配连飞区域；完工时间相近时优先少派飞机。"""
+def assign_search_sorties(roads, centers, fleet, speed, by_drone, *, use_all_available=False):
+    """按预计完工时间分配连飞区域，可优先用满可分工的无人机。"""
     jobs = defaultdict(list)
     for road in roads:
         jobs[road["zone_ids"][0]].append(road)
     ordered = sorted(jobs, key=lambda zone: -sum(road["length_m"] for road in jobs[zone]))
     lengths = {zone: sum(road["length_m"] for road in jobs[zone]) for zone in ordered}
+    maximum = min(len(fleet), len(ordered))
+    if not maximum:
+        return {}
+    limits = (maximum,) if use_all_available else range(1, maximum + 1)
     candidates = []
-    for limit in range(1, min(len(fleet), len(ordered)) + 1):
+    for limit in limits:
         plans = {}
         for drone in sorted(fleet, key=lambda item: item["name"]):
             name = drone["name"]
@@ -288,7 +292,12 @@ def assign_search_sorties(roads, centers, fleet, speed, by_drone):
                 return (plan["seconds"] + (math.dist(plan["position"], center) + math.dist(center, plan["base"])) / fly_speed
                         + lengths[zone] / min(fly_speed, speed) + len(jobs[zone]))
 
-            plan = min((plan for plan in plans.values() if plan["jobs"] or used < limit), key=finish)
+            if use_all_available and used < limit:
+                # 先给每架机分一组较长的路段，再按预计完工时间分配其余区域。
+                eligible = (plan for plan in plans.values() if not plan["jobs"])
+            else:
+                eligible = (plan for plan in plans.values() if plan["jobs"] or used < limit)
+            plan = min(eligible, key=finish)
             if not plan["jobs"]:
                 used += 1
             plan["seconds"] = finish(plan) - math.dist(center, plan["base"]) / plan["speed"]

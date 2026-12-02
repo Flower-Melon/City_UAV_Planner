@@ -24,9 +24,13 @@
   const personPhases = {queued: '等待调度', selecting: '正在选机', planning: '正在规划航线',
     loading: '正在起飞挂载药箱', en_route: '正在飞往现场', delivering: '正在投递药品',
     treating: '正在现场处置', returning: '正在返航'};
+  const vehicleBehaviors = {speeding: '超速行驶', wrong_way: '逆向行驶', mixed: '混合行为'};
+  const pursuitPhases = {preparing: '正在调度', tracking: '追踪中', returning: '正在返航'};
   const sceneKind = $('scene-kind');
   const sceneAdd = $('scene-add');
   const scenePlace = $('scene-place');
+  const sceneDetail = $('scene-detail');
+  const detailAction = $('scene-detail-action'), detailLocate = $('scene-detail-locate'), detailRemove = $('scene-detail-remove');
   const storageKey = 'city-abnormal-pending';
   const personJobs = new Map();
   let activePersonActions = new Set();
@@ -48,26 +52,10 @@
   } catch { /* 禁止存储时仍可使用。 */ }
   const visible = () => !$('abnormal-panel').hidden && !document.hidden;
   const list = $('abnormal-list');
-
-  function positionTargetActions(menu, trigger) {
-    const {right, top, bottom} = trigger.getBoundingClientRect();
-    const width = document.documentElement.clientWidth;
-    const height = document.documentElement.clientHeight;
-    const spaceAbove = top - 14, spaceBelow = height - bottom - 14;
-    const above = spaceBelow < 128 && spaceAbove > spaceBelow;
-    menu.style.right = `${Math.max(8, width - right)}px`;
-    menu.style.top = above ? 'auto' : `${bottom + 6}px`;
-    menu.style.bottom = above ? `${height - top + 6}px` : 'auto';
-    menu.style.maxHeight = `${Math.max(0, above ? spaceAbove : spaceBelow)}px`;
-  }
-
-  function closeTargetActions(event) {
-    const menu = list.querySelector('.scene-target-actions:popover-open');
-    if (menu && !menu.contains(event.target instanceof Node ? event.target : null)) menu.hidePopover();
-  }
-
-  document.addEventListener('scroll', closeTargetActions, true);
-  window.addEventListener('resize', closeTargetActions);
+  const selectedTarget = () => targets.find(target => target.id === selected);
+  const tracking = target => target.kind === 'vehicle' && pursuit?.vehicle_id === target.id && pursuitActive();
+  const targetNumber = target => target.id.match(/_(\d+)$/)?.[1] ?? target.id;
+  const hasPosition = target => Number.isFinite(target.position_m?.[0]) && Number.isFinite(target.position_m?.[1]);
 
   async function json(url, options = {}) {
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 15000);
@@ -82,27 +70,50 @@
     $('abnormal-operation').textContent = text;
     $('abnormal-operation').dataset.error = String(error);
   }
+  function detailText(node, value) {
+    if (node.textContent !== value) node.textContent = value;
+  }
+  function renderSelectedTarget(target) {
+    sceneDetail.hidden = !target;
+    $('scene-preview-empty').hidden = !!target;
+    if (!target) return;
+
+    const vehicle = target.kind === 'vehicle';
+    const acting = personBusy(target.id);
+    const following = tracking(target);
+    const phase = personPhases[personJobs.get(target.id)?.phase] || '处置中';
+    const status = $('scene-detail-status');
+    const state = target.error ? '运行异常' : following ? pursuitPhases[pursuit.status] || '追踪中' :
+      target.intercept_state === 'stopped' ? '已截停' : acting ? phase : '已布置';
+    detailText($('scene-detail-name'), `${names[target.kind]} ${targetNumber(target)}`);
+    detailText(status, state);
+    status.dataset.error = String(!!target.error);
+    const error = $('scene-detail-error');
+    error.hidden = !target.error;
+    detailText(error, target.error || '');
+    $('scene-detail-behavior-row').hidden = $('scene-detail-speed-row').hidden = !vehicle;
+    if (vehicle) {
+      detailText($('scene-detail-behavior'), vehicleBehaviors[target.active_behavior || target.behavior] || '—');
+      detailText($('scene-detail-speed'), Number.isFinite(target.speed_m_s) ? String(Math.round(target.speed_m_s * 3.6)) : '—');
+    }
+    detailText($('scene-detail-position'), hasPosition(target) ?
+      target.position_m.slice(0, 2).map(value => value.toFixed(1)).join(' / ') : '—');
+    const actionLabel = following ? '查看追踪镜头' : vehicle ? '开始追踪' : personActions[target.kind]?.label;
+    detailAction.hidden = !actionLabel;
+    detailText(detailAction, acting ? `${phase}…` : actionLabel || '');
+    detailAction.disabled = !following && (busy || !online || !!target.error || acting || vehicle && !!pursuitActive());
+    detailLocate.disabled = !hasPosition(target) || !window.liveMap?.isReady();
+    detailRemove.disabled = busy || !online || acting || !!following;
+  }
   function controls() {
-    $('abnormal-camera-panel').hidden = !dialog.open && (!visible() || !selected);
-    $('scene-preview-empty').hidden = !!selected;
+    const target = selectedTarget();
+    panel.hidden = !dialog.open && (!visible() || !target);
+    renderSelectedTarget(target);
     $('abnormal-zone-pick').disabled = busy || !window.liveMap?.isReady();
     $('abnormal-zone-pick').textContent = picking === 'zone' ? '请点击地图…' : currentZone ? '更换街区' : '地图选择';
     $('abnormal-zone-name').textContent = currentZone?.properties.name || '尚未选择';
     $('abnormal-zone-hint').textContent = currentZone ? '可自动布置，也可在地图上指定位置' : '在地图上点击目标街区';
     $('abnormal-cancel').hidden = !picking;
-    for (const button of document.querySelectorAll('[data-person-action-target]')) {
-      const id = button.dataset.personActionTarget;
-      const target = targets.find(item => item.id === id);
-      const acting = personBusy(id);
-      const phase = personPhases[personJobs.get(id)?.phase];
-      button.disabled = busy || !online || acting || !!target?.error;
-      if (target) button.textContent = acting ? `${phase || '执行中'}…` : personActions[target.kind].label;
-    }
-    for (const button of document.querySelectorAll('[data-pursuit-target]'))
-      button.disabled = busy || !online || !!pursuitActive();
-    for (const button of document.querySelectorAll('.abnormal-remove'))
-      button.disabled = busy || !online || personBusy(button.dataset.target)
-        || pursuitActive() && pursuit.vehicle_id === button.dataset.target;
     const kind = sceneKind.value;
     const existing = targets.some(target => target.zone_id === currentZone?.id && target.kind === kind);
     const unavailable = busy || !currentZone || !window.liveMap?.isReady();
@@ -144,48 +155,9 @@
         button.className = 'abnormal-target'; button.dataset.targetId = target.id;
         button.title = target.id;
         const label = document.createElement('strong'), id = document.createElement('small');
-        const number = target.id.match(/_(\d+)$/)?.[1];
-        label.textContent = names[target.kind]; id.textContent = number ? `编号 ${number}` : target.id;
+        label.textContent = names[target.kind]; id.textContent = `编号 ${targetNumber(target)}`;
         button.append(label, id); button.onclick = () => select(target.id);
-        const remove = document.createElement('button'); remove.type = 'button';
-        remove.className = 'abnormal-remove'; remove.textContent = '移除';
-        remove.setAttribute('aria-label', `移除 ${names[target.kind]} ${target.id}`);
-        remove.onclick = () => void runJob('remove', {target_id: target.id});
-        remove.dataset.target = target.id;
-        const menu = document.createElement('div'); menu.className = 'scene-target-actions';
-        menu.setAttribute('popover', 'auto');
-        const more = document.createElement('button'); more.type = 'button'; more.className = 'scene-target-more';
-        more.textContent = '⋯'; more.title = '更多操作';
-        more.setAttribute('aria-label', `${names[target.kind]} ${number ?? target.id} 的操作`);
-        more.popoverTargetElement = menu;
-        menu.addEventListener('beforetoggle', event => {
-          if (event.newState === 'open') positionTargetActions(menu, more);
-        });
-        menu.addEventListener('click', event => {
-          if (!event.target.closest('button')) return;
-          menu.hidePopover();
-          more.focus({preventScroll: true});
-        });
-        row.append(button, more, menu);
-        if (target.kind === 'vehicle') {
-          const follow = document.createElement('button'); follow.type = 'button';
-          follow.dataset.pursuitTarget = target.id;
-          follow.textContent = '开始追踪';
-          follow.onclick = () => void runJob('pursue', {target_id: target.id});
-          menu.append(follow);
-        } else if (personActions[target.kind]) {
-          const {route, label} = personActions[target.kind];
-          const action = document.createElement('button'); action.type = 'button';
-          action.textContent = label;
-          action.dataset.personActionTarget = target.id;
-          action.setAttribute('aria-label', `${label} ${names[target.kind]} ${target.id}`);
-          action.onclick = () => {
-            select(target.id);
-            if (!window.missionBriefingView?.focusTarget(target.id, true)) void runJob(route, {target_id: target.id});
-          };
-          menu.append(action);
-        }
-        menu.append(remove);
+        row.append(button);
         return row;
       }));
     }
@@ -206,8 +178,10 @@
     render();
   }
   function locate(target) {
-    select(target.id); window.liveMap?.centerTarget(target.id);
-    message(`已定位到${target.zone_name}的${names[target.kind]}。`);
+    select(target.id);
+    window.dispatchEvent(new Event('workspace:show-map'));
+    window.liveMap?.centerTarget(target.id);
+    message(`已定位到${target.zone_name || currentZone?.properties.name || '当前街区'}的${names[target.kind]}。`);
   }
   function addScene(kind) {
     if (busy || !currentZone) return;
@@ -414,14 +388,23 @@
   sceneKind.onchange = controls;
   sceneAdd.onclick = () => addScene(sceneKind.value);
   scenePlace.onclick = () => pickPosition(sceneKind.value);
+  detailLocate.onclick = () => { const target = selectedTarget(); if (target) locate(target); };
+  detailRemove.onclick = () => { if (selectedTarget()) void runJob('remove', {target_id: selected}); };
+  detailAction.onclick = () => {
+    const target = selectedTarget();
+    if (!target) return;
+    if (tracking(target)) window.pursuitView?.open(pursuit);
+    else if (target.kind === 'vehicle') void runJob('pursue', {target_id: target.id});
+    else if (!window.missionBriefingView?.focusTarget(target.id, true))
+      void runJob(personActions[target.kind].route, {target_id: target.id});
+  };
   window.addEventListener('keydown', event => { if (event.key === 'Escape' && picking) $('abnormal-cancel').click(); });
   window.addEventListener('abnormal:select', event => { $('abnormal-tab').click(); select(event.detail.id); });
   window.addEventListener('map:selection', event => {
     if (visible() && !busy && event.detail.feature?.geometry.type !== 'Point'
       && event.detail.feature?.properties.category !== 'transport') setZone(event.detail.feature);
   });
-  window.addEventListener('sidebar:change', event => {
-    closeTargetActions(event);
+  window.addEventListener('sidebar:change', () => {
     cancelPick();
     if (visible() && !busy) setZone(window.liveMap?.selectedZone());
     clearFrame(selected ? '正在等待实时画面…' : '选择一个已生成目标以查看画面');

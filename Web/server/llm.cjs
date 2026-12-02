@@ -9,6 +9,9 @@ const {MissionFeed, zoneDirectoryName, createMissionDirectory, missionDirectoryN
 const FLIGHT_TASKS = require('../js/airsim.js');
 const TERMINAL = new Set(['completed', 'failed']);
 const ACTIVE_PERSON_ACTION = new Set(['queued', 'dispatching', 'delivering', 'responding', 'returning']);
+const PERSON_ID = /^(patient|armed_person)_[0-9]+$/;
+const JOINT_SEARCH_LIMIT = 5;
+const RESPONSE_RESERVE = 4;
 
 // 按任务顺序和照片编号排序。
 function observedBefore(left, right) {
@@ -119,7 +122,7 @@ function monitoredTargets(tasks) {
   return [...targets.values()];
 }
 
-// 按区域排队；每组配备巡查机与高空监控机，监控机可在组内转场复用。
+// 多区域巡查由路口超速记录触发高空监控。
 class MissionExecutor {
   constructor({root, runtime, timeoutMs = 15000, visionPollMs = 500, onChange = () => {}}) {
     this.root = root;
@@ -132,8 +135,11 @@ class MissionExecutor {
     this.runPromise = null;
     this.visionPollMs = visionPollMs;
     this.visionWaiters = new Map();
+    this.visualReviews = Promise.resolve();
+    this.personClues = new Set();
     this.imageFiles = new Map();
     this.trafficSessions = new Map();
+    this.groundTraffic = null;
     this.trafficIntervalMs = 200;
     this.rescuePromises = [];
     this.responsePromises = [];
@@ -195,7 +201,7 @@ class MissionExecutor {
       const monitoring = plan.monitor_zone_ids ?? [];
       if (!Array.isArray(monitoring) || monitoring.some(zone => !ids.includes(zone)))
         throw requestError('持续监控区域必须属于本次巡查范围。', 400);
-      const fleet = await this.runtime.request('fleet', {}, {channel: 'fleet', timeoutMs: this.timeoutMs});
+      const fleet = await this.runtime.request('fleet', {idle_only: joint}, {channel: 'fleet', timeoutMs: this.timeoutMs});
       const available = new Set(Array.isArray(fleet) ? fleet.filter(drone => drone.available === true).map(drone => drone.name) : []);
       if (!joint && available.size < 2)
         throw requestError('区域搜索和高空监控至少需要两架可用无人机，请稍后重试。', 409);
@@ -223,7 +229,7 @@ class MissionExecutor {
         task.output_directory = path.join(mission.output_directory, 'regions', task.target.zone_id);
         fs.mkdirSync(path.join(this.root, task.output_directory), {recursive: true});
         task.capture_directory = null;
-        const monitorStatus = !joint || monitoring.includes(task.target.zone_id) ? 'queued' : 'not_requested';
+        const monitorStatus = joint ? 'waiting_trigger' : 'queued';
         task.monitor = {status: monitorStatus, drone_id: null, position_m: null, flight_height: null};
         task.monitor.traffic = {status: monitorStatus, speed_limit_kmh: traffic_settings.speed_limit_kmh,
           frames: 0, vehicles: [], alerts: []};
@@ -233,12 +239,16 @@ class MissionExecutor {
         this.writeTaskRecord(task, mission);
       });
       writeMissionRecord(this.root, mission);
+      this.runtime.cancel('vision:description');
+      this.visualReviews = Promise.resolve();
+      this.personClues.clear();
       this.mission = mission;
       this.imageFiles.clear();
       this.rescuePromises = [];
       this.responsePromises = [];
       this.targets = [];
       this.trafficSuspended = false;
+      this.groundTraffic = null;
       this.pursuit = null;
       this.pursuitFrames.clear();
       this.runPromise = this.run(fleet);
@@ -283,29 +293,10 @@ class MissionExecutor {
   async flySearch(fleet) {
     const {tasks, coverage, settings, mission_id} = this.mission;
     const joint = !!coverage;
-    const first = tasks[0], analysis = new Map(), monitors = [], monitorAircraft = new Set();
+    const first = tasks[0], analysis = new Map();
     const regions = new Map(tasks.map(task => [task.target.zone_id, task]));
     const roads = new Map((coverage?.edges || []).map(edge => [edge.id, edge]));
-    let finished = false;
-
-    // Web仅保留监控资源和取证展示，联合巡查的派机与补拍由Python执行。
-    const startMonitors = (snapshot, reserve) => {
-      const available = availableFleet(snapshot).filter(drone => !monitorAircraft.has(drone.name));
-      for (const task of tasks) {
-        if (task.monitor.status !== 'queued' || available.length <= reserve || this.closed || this.trafficSuspended) continue;
-        const [x, y] = task.search_center_m;
-        const distance = drone => Math.hypot(drone.position_m[0] - x, drone.position_m[1] - y);
-        available.sort((a, b) => distance(a) - distance(b) || a.name.localeCompare(b.name));
-        const drone = available.shift();
-        monitorAircraft.add(drone.name);
-        const monitor = this.startMonitor(task, task.task_id, drone.name);
-        void monitor.selected.catch(() => {});
-        monitors.push(monitor.completed.then(error => {
-          if (error && task.monitor.traffic.status === 'queued')
-            Object.assign(task.monitor.traffic, {status: 'failed', error: error.message});
-        }));
-      }
-    };
+    let finished = false, singleMonitor;
     const renderRoads = updates => {
       for (const {id, status, drone_id, images} of updates) {
         const road = roads.get(id);
@@ -355,17 +346,24 @@ class MissionExecutor {
     };
 
     try {
-      if (joint) startMonitors(fleet, 1);
-      else {
+      if (joint) {
+        const names = availableFleet(fleet).map(drone => drone.name).sort();
+        const count = Math.min(JOINT_SEARCH_LIMIT, Math.max(1, names.length - RESPONSE_RESERVE - 1));
+        const searchAircraft = new Set(names.slice(0, count));
+        const reservedAircraft = new Set(names.slice(Math.max(count, names.length - RESPONSE_RESERVE)));
+        this.groundTraffic = {channel: `traffic:ground:${mission_id}`, active: true, status: 'starting',
+          searching: true, searchAircraft, reservedAircraft, monitorAircraft: new Set(), pending: new Set()};
+        void this.watchGroundTraffic(regions, this.groundTraffic);
+      } else {
         first.status = 'running';
-        const monitor = this.startMonitor(first, 0, null);
-        monitors.push(monitor.completed);
-        await monitor.selected;
+        singleMonitor = this.startMonitor(first, 0, null);
+        await singleMonitor.selected;
         if (this.closed || this.uncertain) throw Error('任务已停止，未启动区域巡查。');
       }
       this.mission.executed = true;
       void this.runtime.request('vision_warmup', {}, {channel: 'vision:0', timeoutMs: 60000}).catch(() => {});
-      const request = joint ? {target: {zone_ids: [...regions.keys()]}, excluded_drone_ids: [...monitorAircraft],
+      const request = joint ? {target: {zone_ids: [...regions.keys()]},
+        excluded_drone_ids: fleet.filter(drone => !this.groundTraffic.searchAircraft.has(drone.name)).map(drone => drone.name),
         output_directories: Object.fromEntries(tasks.map(task => [task.target.zone_id, task.output_directory]))} :
         {target: first.target, output_directory: first.output_directory};
       const result = await this.runtime.request('search', {...request, flight: settings.tasks.search},
@@ -376,11 +374,7 @@ class MissionExecutor {
           throw Object.assign(Error('未收到联合巡查完成记录。'), {uncertain: true});
         renderRoads(result.edges);
         coverage.flight_errors = result.flight_errors || [];
-        if (tasks.some(task => task.monitor.status === 'queued')) {
-          for (const error of coverage.flight_errors) monitorAircraft.add(error.drone_id);
-          const available = await this.runtime.request('fleet', {}, {channel: 'fleet', timeoutMs: this.timeoutMs});
-          startMonitors(available, 0);
-        }
+        for (const error of coverage.flight_errors) this.groundTraffic.monitorAircraft.add(error.drone_id);
       } else {
         if (result?.completed !== true) throw Object.assign(Error('搜索进程未确认任务完成。'), {uncertain: true});
         this.setSelectedDrone(first, result.drone_id);
@@ -397,17 +391,14 @@ class MissionExecutor {
       } else Object.assign(first, {status: 'failed', error_type: error.errorType || error.name, error: error.message});
     } finally {
       finished = true;
+      if (joint && this.groundTraffic) this.groundTraffic.searching = false;
       for (const task of analysis.keys()) this.visionWaiters.get(task)?.();
-      const [monitorError] = await Promise.all([...monitors, ...analysis.values()]);
+      const [monitorError] = await Promise.all([singleMonitor?.completed, ...analysis.values()]);
       if (joint) for (const task of tasks) {
         const states = task.search_edge_ids.map(id => roads.get(id).status);
         task.status = states.every(status => status === 'covered') ? 'completed' : 'failed';
         if (task.status === 'failed') task.error = states.includes('uncertain') ? '部分必巡道路的飞行状态待确认。' :
           '部分必巡道路尚未取证，剩余路段待补拍。';
-        if (task.monitor.status === 'queued') {
-          task.monitor.status = 'skipped';
-          Object.assign(task.monitor.traffic, {status: 'failed', error: '当前没有可用无人机启动高空监控。'});
-        }
         this.writeTaskRecord(task);
       }
       if (!joint && monitorError)
@@ -416,6 +407,71 @@ class MissionExecutor {
       if (!joint && first.status === 'analyzing') first.status = 'completed';
       for (const task of tasks) if (task.vision.status === 'queued') task.vision.status = 'skipped';
       this.changed();
+    }
+  }
+
+  async watchGroundTraffic(regions, ground) {
+    let failures = 0;
+    const {channel} = ground;
+    try {
+      await this.runtime.request('ground_traffic_start', {zone_ids: [...regions.keys()], ...this.mission.traffic_settings},
+        {channel, timeoutMs: 60000});
+      while (ground.active && !this.closed) {
+        try {
+          const alerts = await this.runtime.request('ground_traffic_step', {}, {channel, timeoutMs: 30000});
+          if (!ground.active || this.closed) break;
+          failures = 0;
+          ground.status = 'running';
+          delete ground.error;
+          for (const alert of alerts) {
+            const task = regions.get(alert.zone_id);
+            const monitor = task?.monitor;
+            if (!monitor || !(monitor.status === 'waiting_trigger' ||
+                monitor.status === 'failed' && !monitor.drone_id)) continue;
+            Object.assign(monitor, {status: 'queued', trigger: alert});
+            delete monitor.error;
+            ground.pending.add(task);
+          }
+          await this.dispatchTriggeredMonitors(ground).catch(error => { ground.error = error.message; });
+        } catch (error) {
+          if (!ground.active || this.closed) break;
+          if (++failures >= 3) throw error;
+          Object.assign(ground, {status: 'retrying', error: error.message});
+        }
+        this.changed();
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    } catch (error) {
+      if (ground.active && !this.closed) Object.assign(ground, {status: 'failed', error: error.message});
+    } finally {
+      ground.active = false;
+      this.runtime.cancel(channel);
+      this.changed();
+    }
+  }
+
+  async dispatchTriggeredMonitors(ground) {
+    if (!ground.pending.size || this.uncertain || this.pursuitActive) return;
+    const fleet = await this.runtime.request('fleet', {idle_only: true}, {channel: 'fleet', timeoutMs: this.timeoutMs});
+    if (!ground.active || this.closed || this.uncertain || this.pursuitActive) return;
+    const idle = availableFleet(fleet).filter(drone => !ground.monitorAircraft.has(drone.name) &&
+      !(ground.searching && ground.searchAircraft.has(drone.name)));
+    const candidates = idle.filter(drone => !ground.reservedAircraft.has(drone.name));
+    let slots = Math.min(candidates.length, Math.max(0, idle.length - RESPONSE_RESERVE));
+    for (const task of ground.pending) {
+      if (!slots) break;
+      const [x, y] = task.search_center_m;
+      const distance = drone => Math.hypot(drone.position_m[0] - x, drone.position_m[1] - y);
+      candidates.sort((a, b) => distance(a) - distance(b) || a.name.localeCompare(b.name));
+      const drone = candidates.shift();
+      slots -= 1;
+      ground.pending.delete(task);
+      ground.monitorAircraft.add(drone.name);
+      const monitor = this.startMonitor(task, task.task_id, drone.name);
+      void monitor.selected.catch(() => {});
+      void monitor.completed.then(error => {
+        if (error && !task.monitor.drone_id && !error.uncertain) ground.monitorAircraft.delete(drone.name);
+      });
     }
   }
 
@@ -471,7 +527,7 @@ class MissionExecutor {
       session.ready = this.runtime.request('traffic_start', {
         mission_id: missionId, task_id: task.task_id, drone_id: task.monitor.drone_id,
         output_directory: task.output_directory,
-        zone_id: task.target.zone_id, ...settings
+        zone_id: task.target.zone_id, probe_trigger: task.monitor.trigger, ...settings
       }, {channel: session.channel, timeoutMs: 60000});
       const result = await session.ready;
       if (result?.started !== true || result.drone_id !== task.monitor.drone_id)
@@ -576,7 +632,7 @@ class MissionExecutor {
     await session.stopping;
   }
 
-  get trafficActive() { return [...this.trafficSessions.values()].some(session => session.active); }
+  get trafficActive() { return !!this.groundTraffic?.active || [...this.trafficSessions.values()].some(session => session.active); }
 
   get pursuitActive() { return !!this.pursuit && !['complete', 'failed', 'stopped'].includes(this.pursuit.status); }
 
@@ -588,7 +644,8 @@ class MissionExecutor {
   async startPursuit(target, flight) {
     if (this.closed || this.pursuitActive) throw requestError('已有追踪正在执行或收尾，请等待完成。', 409);
     if (this.starting) throw requestError('区域巡查正在调度，请稍后重试。', 409);
-    const hovering = (this.mission?.tasks || []).filter(item => item.monitor.status === 'hovering');
+    // 联合巡查预留了地面应急机，高空监控机可继续监测原区域。
+    const hovering = this.groundTraffic ? [] : (this.mission?.tasks || []).filter(item => item.monitor.status === 'hovering');
     const observation = monitoredTargets(hovering).find(item => item.target_id === target.id && item.status !== 'waiting');
     const task = hovering.find(item => item.task_id === observation?.task_id) ||
       hovering.find(item => item.target.zone_id === target.zone_id);
@@ -602,7 +659,7 @@ class MissionExecutor {
     let released;
     this.pursuitPromise = new Promise(resolve => { released = resolve; });
     try {
-      const fleet = await this.runtime.request('fleet', {}, {channel: 'fleet', timeoutMs: this.timeoutMs});
+      const fleet = await this.runtime.request('fleet', {idle_only: !!this.groundTraffic}, {channel: 'fleet', timeoutMs: this.timeoutMs});
       const needed = observer === null ? 3 : 2;
       if (fleet.filter(drone => drone.available && drone.name !== observer).length < needed)
         throw requestError(`本次追踪需要 ${needed} 架已落地的空闲无人机，请等待机队空闲后重试。`, 409);
@@ -670,7 +727,7 @@ class MissionExecutor {
       sequence: task.sequence, zone_id: task.target.zone_id,
       flight, traffic: mission.traffic_settings,
       search: {directory: 'search', drone_id: task.drone_id},
-      monitor: {directory: 'monitor', drone_id: task.monitor.drone_id}};
+      monitor: {directory: 'monitor', drone_id: task.monitor.drone_id, trigger: task.monitor.trigger}};
     if (mission.coverage) {
       record.search.drone_ids = task.drone_ids;
       record.search.edges = mission.coverage.edges.filter(edge => task.search_edge_ids.includes(edge.id))
@@ -734,8 +791,9 @@ class MissionExecutor {
           zone_id: task.target.zone_id, position_m: frame.position_m, edge_id: frame.edge_id,
           captured_at_ms: frame.captured_at_ms};
         try {
+          const imagePath = path.relative(this.root, path.join(directory, frame.image));
           const result = await this.runtime.request('vision', {
-            image_path: path.relative(this.root, path.join(directory, frame.image)), frame
+            image_path: imagePath, frame
           }, {channel, timeoutMs: 0});
           if (this.closed) break;
           const simulation = result?.analysis_source === 'simulation';
@@ -743,28 +801,32 @@ class MissionExecutor {
               typeof result.description !== 'string' || !Array.isArray(result.detections) ||
               typeof result.llm_skipped !== 'boolean' || !Number.isSafeInteger(result.yolo_detection_count) ||
               typeof result.llm_requested !== 'boolean' || typeof result.analysis_failed !== 'boolean' ||
-              result.yolo_detection_count < 0 || result.llm_skipped !== (simulation || result.yolo_detection_count === 0) ||
-              simulation && (!Array.isArray(result.person_matches) || result.person_matches.length !== result.detections.length) ||
+              result.yolo_detection_count < 0 ||
+              result.llm_skipped !== (simulation || result.yolo_detection_count === 0) ||
+              simulation && (result.llm_requested || !Array.isArray(result.person_matches) ||
+                result.person_matches.length !== result.detections.length ||
+                result.person_matches.some(id => typeof id !== 'string' || !PERSON_ID.test(id))) ||
               (result.status === 'abnormal') !== (result.detections.length > 0) ||
-              result.detections.some(detection => !detection || !['patient', 'armed_person'].includes(detection.status) ||
+              result.detections.some(detection => !detection || (simulation ?
+                detection.status !== 'person' || detection.visual_status !== 'pending' :
+                !['patient', 'armed_person'].includes(detection.status)) ||
                 typeof detection.label !== 'string' || !detection.label.trim() ||
                 !Array.isArray(detection.bbox) || detection.bbox.length !== 4 ||
                 detection.bbox.some(v => !Number.isFinite(v) || v < 0 || v > 1000) ||
                 detection.bbox[0] >= detection.bbox[2] || detection.bbox[1] >= detection.bbox[3]))
             throw Error('巡查照片的处理结果或异常框无效。');
           Object.assign(record, result);
-          if (result.yolo_detection_count === 0) {
+          if (result.yolo_detection_count === 0 && !result.detections.length) {
             summary.analyzed++; summary.filtered++; summary.normal++;
             continue;
           }
-          record.yolo_report = `../yolo_detection/${path.parse(frame.image).name}.json`;
+          if (result.yolo_detection_count) record.yolo_report = `../yolo_detection/${path.parse(frame.image).name}.json`;
           record.analysis_file = `${path.parse(frame.image).name}.json`;
           if (result.analysis_failed)
             throw Error('本图所有目标的意图识别失败：' + (result.target_errors?.[0]?.error || result.description));
           summary.analyzed++; summary[result.status]++;
           if (result.llm_requested) summary.llm_analyzed++;
-          // 图片可能同时包含病人和持刀人员，按目标分别计数并保留每个框的类别。
-          for (const detection of result.detections) summary[detection.status]++;
+          if (!simulation) for (const detection of result.detections) summary[detection.status]++;
           for (const error of result.target_errors || []) {
             summary.errors.push({image: frame.image, error: `目标${error.target_index}：${error.error}`});
           }
@@ -774,16 +836,23 @@ class MissionExecutor {
             this.imageFiles.set(id, path.join(directory, frame.image));
             record.image_url = `/api/llm/image?mission_id=${this.mission.mission_id}&id=${encodeURIComponent(id)}`;
             record.observed_at = Date.now();
-            record.detections.forEach((detection, index) => { detection.evidence_id = `${id}:${index}`; });
+            record.detections.forEach((detection, index) => {
+              detection.evidence_id = `${id}:${index}`;
+              if (simulation) {
+                detection.person_id = result.person_matches[index];
+                this.personClues.add(detection.person_id);
+              }
+            });
+            summary.anomalies.push(record);
+            this.changed();
             const matched = new Set();
             for (const [index, detection] of record.detections.entries()) {
               if (this.closed) break;
-              await this.registerTarget(task, record, detection, result.person_matches?.[index], 0, matched);
+              const sighting = await this.registerTarget(task, record, detection, detection.person_id, 0, matched);
+              if (this.closed) break;
+              if (simulation) this.queueVisualReview(imagePath, index, summary, record, detection, sighting);
             }
-            if (!this.closed) {
-              summary.anomalies.push(record);
-              this.changed();
-            }
+            if (!this.closed) this.changed();
           }
         } catch (error) {
           if (this.closed) break;
@@ -810,7 +879,7 @@ class MissionExecutor {
   }
 
   async registerTarget(task, record, detection, personId, workerId, matched) {
-    if (typeof personId !== 'string' || !/^(patient|armed_person)_[0-9]+$/.test(personId)) {
+    if (typeof personId !== 'string' || !PERSON_ID.test(personId)) {
       detection.location_error = '曝光画面未能唯一核验人物身份。';
       return;
     }
@@ -842,14 +911,15 @@ class MissionExecutor {
     }
     const kind = target?.status ?? identity.kind;
     const position = identity?.target_position ?? target.position_m;
-    Object.assign(detection, {status: kind, person_id: personId, position_m: [...position]});
+    Object.assign(detection, {person_id: personId, position_m: [...position]});
     const observation = {...record, description: detection.label, detections: [structuredClone(detection)]};
     if (!target) {
-      target = {target_id: `target_${this.targets.length + 1}`, status: kind,
+      target = {target_id: `target_${this.targets.length + 1}`, status: kind, visual_status: detection.visual_status ?? 'confirmed',
         evidence_id: detection.evidence_id,
         person_id: personId,
         position_m: [...position], sightings: 0, rescue_id: null, response_id: null,
-        first_observation: observation, last_observation: observation};
+        first_observation: observation, last_observation: observation,
+        confirmed_observation: detection.visual_status ? null : observation};
       this.targets.push(target);
     } else {
       if (observedBefore(observation, target.first_observation)) target.first_observation = observation;
@@ -863,14 +933,60 @@ class MissionExecutor {
     detection.target_id = target.target_id;
     detection.rescue_id = target.rescue_id;
     detection.response_id = target.response_id;
+    return {target, observation};
   }
 
-  respondArmedPerson(target) {
-    const record = target.first_observation;
+  queueVisualReview(imagePath, index, summary, record, detection, sighting) {
+    const mission = this.mission;
+    const {target, observation} = sighting || {};
+    if (target) {
+      target.pending_visual_reviews = (target.pending_visual_reviews || 0) + 1;
+      if (!target.confirmed_observation && !target.unconfirmed_observation) target.visual_status = 'pending';
+    }
+    this.visualReviews = this.visualReviews.then(async () => {
+      if (this.closed || this.mission !== mission) return;
+      let result;
+      try {
+        result = await this.runtime.request('vision_description', {
+          image_path: imagePath, detection_index: index
+        }, {channel: 'vision:description', timeoutMs: 60000});
+      } catch { /* 线索可继续复核原图。 */ }
+      if (this.closed || this.mission !== mission) return;
+
+      const description = typeof result?.description === 'string' ? result.description.trim() : '';
+      const expected = target?.status ?? detection.person_id.replace(/_[0-9]+$/, '');
+      const confirmed = result?.status === 'confirmed' && result.category === expected && !!description;
+      const reviewed = result?.status === 'unconfirmed' && result.reviewed === true && !!description;
+      detection.status = confirmed ? result.category : 'person';
+      detection.visual_status = confirmed ? 'confirmed' : 'unconfirmed';
+      detection.label = confirmed || reviewed ? description.slice(0, 120) : '视觉核验暂未取得结果，请查看原图。';
+      if (confirmed) summary[detection.status]++;
+      record.description = record.detections.map(item => item.label).join('；').slice(0, 2000);
+      if (result?.llm_requested && !record.llm_requested) {
+        record.llm_requested = true;
+        record.llm_skipped = false;
+        summary.llm_analyzed++;
+      }
+      if (target) {
+        target.pending_visual_reviews--;
+        observation.description = detection.label;
+        Object.assign(observation.detections[0], {status: detection.status, label: detection.label,
+          visual_status: detection.visual_status});
+        if (confirmed && !target.confirmed_observation) target.confirmed_observation = observation;
+        if (reviewed && (!target.unconfirmed_observation || observedBefore(target.unconfirmed_observation, observation)))
+          target.unconfirmed_observation = observation;
+        if (target.confirmed_observation) target.visual_status = 'confirmed';
+        else if (target.unconfirmed_observation || !target.pending_visual_reviews) target.visual_status = 'unconfirmed';
+      }
+      this.changed();
+    });
+  }
+
+  respondArmedPerson(target, record, confirmation) {
     const response = {response_id: `response_${this.mission.responses.length + 1}`, target_id: target.target_id,
       task_id: record.task_id, zone_id: record.zone_id, image: record.image,
       bbox: [...record.detections[0].bbox], drone_id: null,
-      person_id: target.person_id,
+      person_id: target.person_id, confirmation,
       target_position: target.position_m && [...target.position_m],
       status: target.position_m ? 'queued' : 'failed'};
     if (target.location_error) response.error = target.location_error;
@@ -924,12 +1040,11 @@ class MissionExecutor {
     }
   }
 
-  rescuePatient(target) {
-    const record = target.first_observation;
+  rescuePatient(target, record, confirmation) {
     const rescue = {rescue_id: `rescue_${this.mission.rescues.length + 1}`, target_id: target.target_id,
       task_id: record.task_id, zone_id: record.zone_id, image: record.image,
       bbox: [...record.detections[0].bbox], drone_id: null,
-      person_id: target.person_id,
+      person_id: target.person_id, confirmation,
       requested_position: target.position_m && [...target.position_m],
       target_position: target.position_m && [...target.position_m],
       status: target.position_m ? 'dispatching' : 'failed'};
@@ -997,7 +1112,10 @@ class MissionExecutor {
     if (!this.mission) return null;
     const mission = structuredClone(this.mission);
     mission.person_actions_active = this.personActionsActive;
+    const ground = this.groundTraffic;
     mission.traffic = {active: this.trafficActive,
+      ground: ground && {active: ground.active, status: ground.status, error: ground.error,
+        search_limit: ground.searchAircraft.size, response_reserve: ground.reservedAircraft.size},
       suspended: this.trafficSuspended, pursuit: this.pursuit && structuredClone(this.pursuit),
       frames: mission.tasks.reduce((sum, task) => sum + task.monitor.traffic.frames, 0),
       alerts: mission.tasks.flatMap(task => task.monitor.traffic.alerts),
@@ -1015,13 +1133,18 @@ class MissionExecutor {
       observedBefore(a.first_observation, b.first_observation) ? -1 :
         observedBefore(b.first_observation, a.first_observation) ? 1 : 0);
     mission.vision.unique_targets = this.targets.length;
-    mission.vision.unique_patient = this.targets.filter(target => target.status === 'patient').length;
-    mission.vision.unique_armed_person = this.targets.filter(target => target.status === 'armed_person').length;
+    const confirmedTargets = this.targets.filter(target => target.visual_status === 'confirmed');
+    mission.vision.unique_patient = confirmedTargets.filter(target => target.status === 'patient').length;
+    mission.vision.unique_armed_person = confirmedTargets.filter(target => target.status === 'armed_person').length;
     mission.vision.errors = summaries.flatMap(item => item.error ? [{error: item.error}] : item.errors);
     return mission;
   }
   close() {
     this.closed = true;
+    if (this.groundTraffic?.active) {
+      Object.assign(this.groundTraffic, {active: false, status: 'stopped'});
+      this.runtime.cancel(this.groundTraffic.channel);
+    }
     for (const wake of this.visionWaiters.values()) wake();
     if (this.pursuitActive) this.stopPursuit(this.pursuit.vehicle_id);
     for (const session of this.trafficSessions.values()) {
@@ -1077,6 +1200,8 @@ class LlmController {
   async executePersonAction(target, flight, onProgress) {
     if (this.resetting || this.resetError || this.closed || this.executor.uncertain)
       throw requestError('无人机当前无法调度，请确认服务和复位状态。', 409);
+    if (this.executor.personClues.has(target.id))
+      throw requestError('请在巡查线索卡查看视觉核验结果，再确认派机。', 409);
     const delivery = target.kind === 'patient';
     const settings = flightSettings(flight).tasks[delivery ? 'delivery' : 'response'];
     const operation = delivery ? 'deliver_medicine' : 'respond_armed_person';
@@ -1390,7 +1515,9 @@ class LlmController {
       let data;
       try { data = JSON.parse(body); }
       catch { throw requestError('无法读取审阅请求。', 400); }
-      if (!data || Object.keys(data).sort().join(',') !== 'case_id,event_id,session_id' ||
+      const keys = data && Object.keys(data).sort().join(',');
+      const manual = data?.confirmation === 'manual';
+      if (keys !== (manual ? 'case_id,confirmation,event_id,session_id' : 'case_id,event_id,session_id') ||
           typeof data.case_id !== 'string' || typeof data.session_id !== 'string' || !Number.isSafeInteger(data.event_id))
         throw requestError('审阅请求缺少有效的通报编号。', 400);
 
@@ -1411,10 +1538,17 @@ class LlmController {
         const target = executor.targets.find(person => person.target_id === entry.target_id);
         if (!target || target.rescue_id || target.response_id)
           throw requestError('人物已有处理记录，请在通报中查看进展。', 409);
-        if (target.status === 'patient') executor.rescuePatient(target);
-        else if (target.status === 'armed_person') executor.respondArmedPerson(target);
-        else throw requestError('请先核验人物身份。', 409);
+        const confirmation = manual ? 'manual' : 'visual';
+        const observation = manual ? target.unconfirmed_observation : target.confirmed_observation;
+        if (entry.review_mode !== confirmation || !observation || observation.image_url !== entry.image?.url ||
+            target.visual_status !== (manual ? 'unconfirmed' : 'confirmed'))
+          throw requestError('请打开最新线索卡查看原图并确认派机。', 409);
+        if (!['patient', 'armed_person'].includes(target.status)) throw requestError('请先核验人物身份。', 409);
+        if (manual) target.manual_observation = observation;
+        if (target.status === 'patient') executor.rescuePatient(target, observation, confirmation);
+        else executor.respondArmedPerson(target, observation, confirmation);
       } else if (entry.kind === 'vehicle') {
+        if (manual) throw requestError('请从车辆通报开始追踪。', 409);
         const state = await this.runtime.request('abnormal_state', {},
           {channel: 'fleet', timeoutMs: this.executionTimeoutMs});
         if (response.destroyed) return;

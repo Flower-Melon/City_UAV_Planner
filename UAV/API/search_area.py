@@ -374,11 +374,12 @@ def _patrol_edge(points, edge_lookup):
 
 
 def search_area(target, flight_height, flight_speed=30.0, *, max_height=60.0,
-                output_dir=None, by_drone=None, excluded_drone_ids=(), on_event=None):
+                output_dir=None, by_drone=None, excluded_drone_ids=(), use_all_available=False, on_event=None):
     """按区域自动派机，巡查取证后返航。
 
     zone_id沿用单区域接口。zone_ids启动联合巡查，并返回逐路段覆盖和飞行异常。
     联合巡查可传区域到输出路径的映射，或传父目录以按区域分别保存照片。
+    use_all_available启用时，联合巡查优先用满可分工的待命机。
     """
     if not isinstance(target, dict) or set(target) not in ({"zone_id"}, {"zone_ids"}):
         raise ValueError("target需要zone_id或zone_ids")
@@ -394,12 +395,13 @@ def search_area(target, flight_height, flight_speed=30.0, *, max_height=60.0,
             directories = {zone: parent / zone for zone in scope["centers"]}
         if len({directory.resolve() for directory in directories.values()}) != len(directories):
             raise ValueError("联合巡查的每个区域需要独立的输出目录")
-        return _joint_search(scope, directories, options, excluded_drone_ids, on_event)
+        return _joint_search(scope, directories, options, excluded_drone_ids, on_event,
+                             use_all_available=use_all_available)
     directory = DEFAULT_OUTPUT if output_dir is None else Path(output_dir)
     _search_regions([(target, directory, None)], None, *options, on_event=on_event)
 
 
-def _joint_search(scope, directories, options, excluded, on_event):
+def _joint_search(scope, directories, options, excluded, on_event, *, use_all_available):
     """分配架次，并在飞行线程退出后重排尚未取证的道路。"""
     by_id = {road["id"]: dict(road, status="queued", drone_id=None, images=[]) for road in scope["edges"]}
     excluded = set(excluded)
@@ -439,7 +441,8 @@ def _joint_search(scope, directories, options, excluded, on_event):
         if not fleet and busy:
             time.sleep(1.0)
             continue
-        sorties = assign_search_sorties(pending, scope["centers"], fleet, speed, options[3])
+        sorties = assign_search_sorties(pending, scope["centers"], fleet, speed, options[3],
+                                        use_all_available=use_all_available)
         if not sorties:
             break
         for name, jobs in sorties.items():

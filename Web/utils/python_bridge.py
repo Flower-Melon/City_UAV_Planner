@@ -88,7 +88,15 @@ class PythonBridge:
         self.planner = None
         self.briefing = None
         self.vision = None
+        self.vision_reviewer = None
         self.traffic = None
+        self.ground_traffic = None
+
+    def _get_vision_reviewer(self):
+        if self.vision_reviewer is None:
+            from LLM.vision import VisionAnalyzer
+            self.vision_reviewer = VisionAnalyzer(simulation=True)
+        return self.vision_reviewer
 
     def handle(self, request, *, on_event=None, stop=None, start_stop_reader=None):
         if not isinstance(request, dict):
@@ -112,6 +120,15 @@ class PythonBridge:
                     raise
             return self.briefing.summarize(request["current"], request["events"], request["trigger_ids"],
                                            request.get("previous_update"))
+        if operation == "ground_traffic_start":
+            from Web.utils.traffic_pipeline import GroundTraffic
+
+            self.ground_traffic = GroundTraffic(request["zone_ids"], request["speed_limit_kmh"])
+            return {'started': True}
+        if operation == "ground_traffic_step":
+            if self.ground_traffic is None:
+                raise RuntimeError("路口监测尚未启动")
+            return self.ground_traffic.step()
         if operation == "traffic_start":
             from Web.utils.traffic_pipeline import start_session
 
@@ -123,7 +140,8 @@ class PythonBridge:
                 raise ValueError("车辆测速需要有效任务编号")
             directory = region_directory(request.get("output_directory")) / "monitor"
             self.traffic = start_session(request.get('drone_id'), request.get('zone_id'), directory,
-                                         request.get('speed_limit_kmh', 60.0))
+                                         request.get('speed_limit_kmh', 60.0),
+                                         probe_trigger=request.get('probe_trigger'))
             return {'started': True, 'drone_id': self.traffic['name']}
         if operation == "traffic_step":
             if self.traffic is None:
@@ -186,7 +204,12 @@ class PythonBridge:
                                      conversation=request.get("conversation"))
         if operation == "fleet":
             from UAV.runtime.airsim_state import AirSimFleet
-            return AirSimFleet().read()
+            fleet = AirSimFleet().read()
+            if request.get("idle_only") is True:
+                from UAV.runtime.flight_control import vehicle_lock
+                for drone in fleet:
+                    drone['available'] = drone['available'] and not vehicle_lock(drone['name']).locked()
+            return fleet
         if operation == "reset":
             from UAV.API.reset_uav import reset_uav
             from UAV.API.deliver_medicine import _Delivery
@@ -337,7 +360,8 @@ class PythonBridge:
                 directories = {zone: region_directory(directory) / "search"
                                for zone, directory in request["output_directories"].items()}
                 return search_area(target, **flight, output_dir=directories,
-                                   excluded_drone_ids=request.get("excluded_drone_ids", ()), on_event=publish)
+                                   excluded_drone_ids=request.get("excluded_drone_ids", ()),
+                                   use_all_available=True, on_event=publish)
             search_area(target, **flight, output_dir=region_directory(request.get("output_directory")) / "search",
                         on_event=publish)
             return result
@@ -356,7 +380,7 @@ class PythonBridge:
                 self.vision = SearchVisionPipeline()
             self.vision.warmup()
             return {"ready": True}
-        if operation in ("vision", "locate_patient", "locate_target"):
+        if operation in ("vision", "vision_description", "locate_patient", "locate_target"):
             image_path = request.get("image_path")
             if not isinstance(image_path, str) or not image_path:
                 raise ValueError("视觉分析需要本次任务的图片路径")
@@ -370,6 +394,10 @@ class PythonBridge:
             if operation in ("locate_patient", "locate_target"):
                 from Web.utils.vision_pipeline import locate_target
                 return {"target_position": locate_target(path, request.get("bbox"))}
+            if operation == "vision_description":
+                from Web.utils.vision_pipeline import describe_simulation_target
+
+                return describe_simulation_target(path, request.get("detection_index"), self._get_vision_reviewer)
             from Web.utils.vision_pipeline import SearchVisionPipeline
             if self.vision is None:
                 self.vision = SearchVisionPipeline()
@@ -474,7 +502,7 @@ class PythonBridge:
                     message = str(error) if isinstance(error, (ValueError, RuntimeError, OSError)) else type(error).__name__
                     if isinstance(error, ModuleNotFoundError):
                         message = f"Python无法导入模块 {error.name}，请检查目录大小写及当前Python环境的依赖。"
-                    elif operation in ("plan", "vision", "vision_warmup", "mission_briefing"):
+                    elif operation in ("plan", "vision", "vision_description", "vision_warmup", "mission_briefing"):
                         try:
                             from LLM.utils.client import error_message
                             message = error_message(error)
@@ -501,6 +529,9 @@ class PythonBridge:
         if self.vision is not None:
             self.vision.close()
             self.vision = None
+        if self.vision_reviewer is not None:
+            self.vision_reviewer.close()
+            self.vision_reviewer = None
         if self.client is not None:
             self.client.close()
             self.client = self.planner = None

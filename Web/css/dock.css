@@ -16,7 +16,6 @@
 .dock-content {
   --dock-max-height: 300px;
   --dock-height: min(var(--dock-max-height), max(220px, calc(100dvh - 280px)));
-  --dock-preview-width: clamp(230px, calc((var(--dock-height) - 148px) * 1.778), 630px);
   display: flex;
   flex: none;
   height: var(--dock-height);
@@ -188,7 +187,23 @@
 .scene-compose select { width: auto; flex: 1; min-width: 82px; }
 .scene-compose :is(button, select) { padding: 5px 7px; font-size: 12px; }
 .dock-content .dock-primary { color: var(--teal); background: var(--dock-active); border-color: #527474; }
-.scene-inspector #abnormal-camera-panel { max-width: var(--dock-preview-width); margin: 0; padding: 10px 11px; border: 1px solid var(--line); border-radius: 7px; background: var(--dock-surface); }
+.scene-inspector { display: grid; align-items: start; gap: 14px; min-width: 0; }
+.scene-inspector > .dock-placeholder { grid-column: 1 / -1; margin: 5px 0; }
+.scene-detail, .scene-inspector #abnormal-camera-panel { min-width: 0; margin: 0; padding: 11px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--dock-surface); }
+.scene-detail { padding: 13px 15px; }
+.scene-detail-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 5px 12px; flex-wrap: wrap; }
+.scene-detail-heading h2 { margin: 0; font-size: 15px; }
+.scene-detail-status { flex-shrink: 0; padding: 1px 7px; border-radius: 4px; color: var(--teal); background: var(--dock-active); font-size: 11px; }
+.scene-detail-status[data-error="true"] { color: #f7b5a7; background: #493539; }
+.scene-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 116px), 1fr)); gap: 8px 16px; margin: 12px 0; }
+.scene-facts dt, .scene-facts small { color: var(--quiet); font-size: 11px; }
+.scene-facts dd { margin: 2px 0 0; color: var(--ink); font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.scene-detail-error { margin: 0 0 10px; color: #f7b5a7; font-size: 12px; overflow-wrap: anywhere; }
+.scene-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+.scene-detail-actions button { min-height: 30px; padding: 3px 8px; font-size: 12px; }
+.scene-detail-actions .abnormal-remove { margin-inline-start: auto; color: #f2b6a7; }
+.scene-inspector #abnormal-camera-panel .camera-heading { margin-bottom: 7px; }
+.scene-inspector #abnormal-camera-panel .camera-heading h2 { margin: 0; }
 .scene-inspector #abnormal-camera-panel .camera-view { height: auto; aspect-ratio: 16 / 9; }
 .abnormal-list { display: grid; gap: 5px; }
 .abnormal-target-row { display: flex; align-items: center; gap: 3px; min-height: 44px; padding-inline-end: 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--dock-surface); }
@@ -198,12 +213,6 @@
 .abnormal-target strong { line-height: 1.25; font-size: 12px; }
 .abnormal-target small { margin-top: 2px; color: var(--quiet); font-size: 11px; }
 .abnormal-target[aria-pressed="true"] strong { color: var(--teal); }
-.dock-content .scene-target-more { display: grid; flex: 0 0 30px; height: 30px; place-items: center; padding: 0; border: 0; background: transparent; font-size: 19px; line-height: 1; }
-.abnormal-target-row:has(.scene-target-actions:popover-open) .scene-target-more { background: var(--dock-raised); }
-.scene-target-actions { position: fixed; inset: auto; width: min(158px, calc(100vw - 16px)); margin: 0; padding: 4px; border: 1px solid #536a76; border-radius: 7px; color: var(--ink); background: #22343e; box-shadow: 0 10px 24px #08151ca1; overflow-y: auto; }
-.scene-target-actions:popover-open { display: grid; gap: 2px; }
-.dock-content .scene-target-actions button { padding: 6px 8px; border: 0; background: transparent; text-align: start; font-size: 12px; }
-.dock-content .scene-target-actions .abnormal-remove { color: #f2b6a7; }
 .scene-targets #abnormal-count { color: var(--quiet); font-size: 11px; }
 .scene-targets #abnormal-empty { margin: 3px 0; }
 
@@ -244,6 +253,14 @@
   .map-inspector:has(.results:not(:empty)) { grid-template-columns: minmax(155px, .62fr) minmax(0, 1.38fr); }
   .map-toolbar { grid-column: 1 / -1; }
 
+}
+
+@container dock (min-width: 820px) {
+  .dock-content .scene-layout { grid-template-columns: minmax(205px, min(26%, 320px)) minmax(0, 1fr); }
+  .scene-inspector {
+    --scene-preview-width: clamp(215px, calc((var(--dock-height) - 114px) * 16 / 9), 420px);
+    grid-template-columns: minmax(0, 1fr) minmax(0, min(48%, var(--scene-preview-width)));
+  }
 }
 
 @container dock (max-width: 619px) {

@@ -29,7 +29,60 @@ _surface_world = None
 _road_surfaces = {}
 
 
-def start_session(drone_id, zone_id, directory, speed_limit_kmh=60.0):
+class GroundTraffic:
+    """Read new roadside speeding observations in the selected patrol areas."""
+
+    def __init__(self, zone_ids, speed_limit_kmh):
+        from UAV.runtime.airsim_state import editor_log
+        from UAV.utils.plan_search_path import _scope_geometry, _search_zones
+
+        if not isinstance(zone_ids, list) or len(zone_ids) < 2:
+            raise ValueError('路口监测需要至少两个巡查区域')
+        zones = _search_zones()
+        self.areas = {zone: _scope_geometry(zones.get(zone)) for zone in zone_ids}
+        self.speed_limit_kmh = speed_limit_kmh
+        self.log_path = editor_log()
+        self.events_dir = self.log_path.parent.parent / 'TrafficProbes'
+        self.started_at = self.simulation_time()
+        self.cursor = None
+
+    def simulation_time(self):
+        from UAV.runtime.airsim_client import AirSimClient
+
+        with AirSimClient(timeout=15) as client:
+            # 让首次超速记录也可用于监控机到位后的空地融合。
+            client.call('simRunConsoleCommand', 'citynpc.ProbeTruthFields 1')
+            context = geometry_request(client, 'fusion_context', log_path=self.log_path)
+        return context['simulation_time_s']
+
+    def step(self):
+        from Scene.probe.get_probe_records import _read_probe_records
+        from shapely.geometry import Point
+
+        try:
+            page = _read_probe_records(self.events_dir, start=self.started_at, cursor=self.cursor)
+        except FileNotFoundError:
+            return []
+        if self.cursor is not None and page['session'] != self.cursor['session']:
+            self.started_at = self.simulation_time()
+            self.cursor = None
+            return []
+        self.cursor = page['cursor']
+        alerts = []
+        for row in page['records']:
+            speed = row['speed_kmh']
+            if not math.isfinite(speed) or speed <= self.speed_limit_kmh:
+                continue
+            point = Point(row['xy_m'][:2])
+            distance, _, zone = min((geometry.distance(point), geometry.centroid.distance(point), zone)
+                                    for zone, geometry in self.areas.items())
+            if distance <= MONITOR_ROAD_MARGIN_M:
+                alerts.append({'zone_id': zone, 'probe_id': row['probe'], 'speed_kmh': speed,
+                               't': row['t'], 'session': page['session']})
+        return alerts
+
+
+def start_session(drone_id, zone_id, directory, speed_limit_kmh=60.0, *, probe_trigger=None):
     """监控机到位后创建会话；不执行飞行或调用飞行API。"""
     from Model.yolov8.predict import YoloPredictor
     from UAV.runtime.airsim_client import AirSimClient
@@ -64,6 +117,9 @@ def start_session(drone_id, zone_id, directory, speed_limit_kmh=60.0):
         # 使用探头现成的评估字段辅助单车演示的身份归属，车牌仍来自实际读牌记录。
         client.call('simRunConsoleCommand', 'citynpc.ProbeTruthFields 1')
         session['fusion'] = VehicleFusion(zone_id, session['log_path'], speed_limit_kmh)
+        if probe_trigger is not None:
+            session['fusion'].started_at = probe_trigger['t']
+            session['fusion'].probe_session = probe_trigger['session']
         frame = WorldFrame(client)
         _, _, session['origin'] = frame.vehicle(name)
         session['scale'] = frame.scale

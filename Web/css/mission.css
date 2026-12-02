@@ -102,6 +102,13 @@ summary.briefing-item-heading:hover { color: var(--teal); }
 .briefing-review:not(:empty) { display: grid; justify-items: start; gap: 0; }
 .briefing-review .briefing-confirm { background: #81d7c2; border-color: #81d7c2; color: #123732; font-weight: 650; }
 .briefing-review .briefing-confirm:hover:not(:disabled) { background: #a3ebd9; }
+#llm-image-detail:has(.briefing-image-review) .llm-anomaly-image {
+  max-width: calc(max(130px, 92dvh - 180px) * var(--review-image-ratio, 1.7778));
+  margin-inline: auto;
+}
+.briefing-image-review p { margin: 0 0 6px; }
+.briefing-image-review .briefing-warning { color: #8d4020; }
+.llm-anomaly-box.llm-anomaly-area { border-style: dashed; border-color: #ffc262; }
 .briefing-archive, .briefing-case-history { margin-top: 8px; color: var(--quiet); font-size: 12px; }
 .briefing-archive > summary, .briefing-case-history > summary { width: fit-content; cursor: pointer; }
 .briefing-archive .briefing-event-list { margin-top: 6px; }

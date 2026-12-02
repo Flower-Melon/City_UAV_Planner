@@ -348,6 +348,9 @@ class MissionFeed {
     };
     if (mission) {
       session.phase = executor.uncertain ? 'uncertain' : mission.status;
+      const ground = executor.groundTraffic;
+      if (ground?.status === 'running') fact('ground-traffic', ground.status, 'flow', '路口超速监测已启动');
+      if (ground?.status === 'failed') fact('ground-traffic', ground.status, 'issue', '路口超速监测中断', ground.error);
       const zones = mission.tasks.map(task => {
         const zone = task.target.zone_id, name = this.zoneName(zone);
         const assigned = task.status === 'running' && task.drone_id && (mission.coverage || task.monitor.drone_id);
@@ -359,10 +362,15 @@ class MissionFeed {
           fact('search:' + task.task_id, search, task.status === 'failed' ? 'issue' : 'flow',
             name + ' · ' + search, task.error, zone, aircraft);
         const monitor = task.monitor.traffic.status;
-        const monitorLabel = monitorLabels[monitor];
+        const trigger = task.monitor.trigger;
+        if (trigger) fact('monitor-trigger:' + task.task_id, true, 'flow', name + ' · 路口检测到超速',
+          `探头 ${trigger.probe_id} 测得 ${trigger.speed_kmh.toFixed(1)} km/h`, zone);
+        const monitorLabel = monitorLabels[monitor] || (trigger && {
+          queued: '等待可用监控机', flying: '监控机正在前往', failed: '监控机派发失败'
+        }[task.monitor.status]);
         // 临时校时和稳定过程不改变上次已通报的监测状态。
         if (monitorLabel && (monitor !== 'stopped' || session.facts.has('monitor:' + task.task_id)))
-          fact('monitor:' + task.task_id, monitorLabel, monitor === 'failed' ? 'issue' : 'flow',
+          fact('monitor:' + task.task_id, monitorLabel, monitor === 'failed' || task.monitor.status === 'failed' ? 'issue' : 'flow',
             name + ' · ' + monitorLabel, task.monitor.traffic.error || task.monitor.error, zone,
             task.monitor.drone_id ? `监控机 ${task.monitor.drone_id}` : '');
         const issues = task.vision.status === 'failed' || task.vision.status === 'completed_with_errors';
@@ -397,26 +405,32 @@ class MissionFeed {
     const publish = (id, record, detection, target = null) => {
       const action = actions.get(target?.target_id);
       const actionStatus = action?.status === 'responding' && action.phase === 'returning' ? 'returning' : action?.status;
-      const review = target && !action ? (target.status === 'patient' ? '派机送药' : '派机处置') : null;
-      const status = actionLabels[actionStatus] || (review ? '待审阅' : '身份待核验');
-      const title = !target ? '人员线索待核验' :
-        target.status === 'patient' ? '发现医疗救助对象' : '发现持刀人员';
+      const visualStatus = target?.manual_observation ? detection.visual_status : target?.visual_status ?? detection.visual_status;
+      const confirmed = visualStatus === 'confirmed';
+      const reviewMode = target && record.image_url && !action ?
+        confirmed ? 'visual' : target.unconfirmed_observation ? 'manual' : null : null;
+      const review = reviewMode ? (target.status === 'patient' ? '派机送药' : '派机处置') : null;
+      const status = actionLabels[actionStatus] || (reviewMode === 'visual' ? '待确认派机' : visualStatus === 'pending' ? '视觉核验中' :
+        visualStatus === 'unconfirmed' ? '待复核' : '身份待核验');
+      const title = confirmed ? (detection.status === 'patient' ? '发现医疗救助对象' : '发现持刀人员') : '人员线索';
       const zone = record.zone_id, where = this.zoneName(zone);
       const point = position(target?.position_m);
-      const description = target ? detection.label || record.description :
-        '照片中发现人员异常线索，需要核验画面中的人物身份。';
+      const description = visualStatus === 'pending' ? '已取得人员线索，正在核验画面。' :
+        visualStatus ? detection.label || record.description : '照片中发现人员异常线索，需要核验画面中的人物身份。';
       this.saveCase(session, changes, {id, kind: 'person', title, status, zone, where, position: point,
-        description, person_id: target?.person_id, target_id: target?.target_id,
-        location_error: detection.location_error, review,
+        description, visual_status: visualStatus, person_id: target?.person_id ?? detection.person_id, target_id: target?.target_id,
+        location_error: detection.location_error, review, review_mode: reviewMode,
         action: action && {label: action.rescue_id ? '药品救援' : '现场处置',
-          status: actionStatus, drone: action.drone_id, error: action.error},
-        image: {url: record.image_url, name: record.image, bbox: detection.bbox, at: record.observed_at,
-          drone: record.drone_id}}, JSON.stringify([title, status, record.image, description, point,
-          action?.drone_id, action?.error, detection.location_error]),
-      where + ' · ' + (action ? title + ' · ' + status : title), [description, action?.error || detection.location_error].filter(Boolean).join('。'));
+          confirmation: action.confirmation, status: actionStatus, drone: action.drone_id, error: action.error},
+        image: {url: record.image_url, name: record.image, bbox: detection.bbox,
+          bbox_source: detection.bbox_source, at: record.observed_at,
+          drone: record.drone_id}}, JSON.stringify([title, status, visualStatus, target?.target_id, record.task_id, record.image, description, point,
+          review, reviewMode, action?.confirmation, action?.drone_id, action?.error, detection.location_error]),
+      [where, title, action?.confirmation === 'manual' && '人工确认', status].filter(Boolean).join(' · '),
+      [description, action?.error || detection.location_error].filter(Boolean).join('。'));
     };
     for (const target of targets) {
-      const record = target.first_observation;
+      const record = target.manual_observation || target.confirmed_observation || target.unconfirmed_observation || target.first_observation;
       const detection = record.detections[0];
       publish('person:' + (target.evidence_id || target.target_id), record, detection, target);
     }
@@ -430,7 +444,8 @@ class MissionFeed {
               session.aliases.set(id, 'person:' + (target.evidence_id || target.target_id));
             continue;
           }
-          if (record.analysis_source === 'simulation') continue;
+          if (detection.visual_status === 'pending' && !detection.location_error &&
+              targets.some(person => person.person_id === detection.person_id)) continue;
           publish(id, record, detection);
         }
       }
@@ -578,7 +593,8 @@ class MissionFeed {
     return {instruction: session.instruction, initial_fleet: session.initialFleet, ...session.current, phase: session.phase,
       cases: cases.map(entry => ({id: entry.id, title: entry.title, area: entry.where, status: entry.status,
         position_xy_m: entry.position, note: entry.description, location_error: entry.location_error,
-        action: entry.action, review_action: entry.review, pursuit: entry.pursuit?.title, escape_started: !!entry.escaped_at,
+        action: entry.action, review_action: entry.review, review_mode: entry.review_mode,
+        pursuit: entry.pursuit?.title, escape_started: !!entry.escaped_at,
         has_image: !!(entry.image?.url || entry.alert?.image_url),
         sources: entry.record?.events.map(event => ({source: event.source, speed_kmh: event.speed_kmh,
           violations: event.violations?.map(type => violations[type]).filter(Boolean), time: event.t}))}))};
