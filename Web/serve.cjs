@@ -24,7 +24,7 @@ const revisionHash = createHash('sha256');
 for (const relative of ['Web/serve.cjs', 'Web/server/llm.cjs',
   'Web/server/python.cjs', 'Web/js/airsim.js',
   'Web/server/briefing.cjs', 'LLM/briefing.py', 'LLM/prompts/mission_briefing.txt',
-  'Web/server/airsim.cjs',
+  'Web/server/airsim.cjs', 'UAV/runtime/airsim_state.py',
   'Web/server/abnormal.cjs', 'UAV/API/track_vehicle.py', 'UAV/runtime/flight_control.py',
   'UAV/runtime/pursuit_camera.py', 'Scene/vehicle/escape_vehicle.py',
   'Web/utils/python_bridge.py', 'Web/utils/traffic_pipeline.py', 'Web/utils/vision_pipeline.py',

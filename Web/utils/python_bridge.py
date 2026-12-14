@@ -3,6 +3,7 @@
 from contextlib import contextmanager, redirect_stdout
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -80,6 +81,30 @@ def region_directory(value):
     return directory
 
 
+def read_uav_base():
+    """读取 UE 当前项目配置中的屋顶基站位置。"""
+    from UAV.runtime.airsim_state import editor_project
+
+    try:
+        project = editor_project()
+    except RuntimeError:
+        return None
+    try:
+        config = json.loads((project.parent / "Config" / "UAVBase.json").read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return None
+    if config.get("enabled") is False:
+        return None
+    center = config.get("center_ue_m")
+    if not isinstance(center, list) or len(center) != 2 or not all(
+        type(value) in (int, float) and math.isfinite(value) for value in center
+    ):
+        raise ValueError("无人机基站配置中的 center_ue_m 无效")
+    z = config.get("deck_z_m")
+    return {"xy_m": center, "xyz_m": [*center, z] if type(z) in (int, float) and math.isfinite(z) else None,
+            "building_id": config.get("building_id")}
+
+
 class PythonBridge:
     """复用模型连接，提供规划、搜索监控和异常人物任务。"""
 
@@ -107,6 +132,8 @@ class PythonBridge:
                 raise ValueError("人物任务需要person_id")
         if operation == "model_backend":
             return set_backend(request["backend"]) if "backend" in request else get_backend()
+        if operation == "uav_base":
+            return read_uav_base()
         if operation == "mission_briefing":
             if self.briefing is None:
                 from LLM.briefing import MissionBriefing

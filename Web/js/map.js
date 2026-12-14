@@ -111,6 +111,7 @@ const state = {scale: 1, ox: 0, oy: 0, width: 1, height: 1, ratio: 1,
   selected: null, drag: null, frame: 0, baseDirty: true};
 let zones, points, roads, background, buildings, probes;
 let probeRecords = [];
+let uavBase = null;
 let zoneParts = [], colors = new Map(), categoryNames = new Map();
 let ready = false, buildingRequest;
 let liveDrones = [];
@@ -318,11 +319,12 @@ function drawBase() {
       ctx.fill(part.path, 'evenodd'); ctx.stroke(part.path);
     }
   }
+  drawUavBase();
   if (state.selected) {
     ctx.strokeStyle = '#83f7d2'; ctx.lineWidth = 3 / scale;
     if (state.selected.geometry.type === 'Point') {
-      const layer = state.selected.properties.object_type === 'traffic_probe' ? 'layer-probes' : 'layer-points';
-      if (!$(layer).checked) return;
+      const layer = pointLayer(state.selected);
+      if (layer && !$(layer).checked) return;
       const [x, y] = state.selected.geometry.coordinates;
       ctx.beginPath(); ctx.arc(x, y, 8 / scale, 0, Math.PI * 2); ctx.stroke();
     } else for (const part of groups.get(state.selected.id) || []) ctx.stroke(part.path);
@@ -404,7 +406,6 @@ function drawDrones(context, now) {
   });
 }
 function drawProbes() {
-  if (!$('layer-probes').checked) return;
   const {scale, ox, oy, width, height} = state;
   for (const feature of probeRecords) {
     const p = feature.properties, [x, y] = feature.geometry.coordinates;
@@ -416,6 +417,21 @@ function drawProbes() {
     ctx.fillStyle = '#7ad2df'; ctx.strokeStyle = '#17313e'; ctx.lineWidth = 1; ctx.fill(); ctx.stroke();
     ctx.restore();
   }
+}
+function drawUavBase() {
+  if (!uavBase || !$('layer-uav-base').checked) return;
+  const {scale} = state;
+  const [x, y] = uavBase.geometry.coordinates;
+  ctx.save(); ctx.translate(x, y); ctx.scale(1 / scale, 1 / scale);
+  ctx.fillStyle = '#17313e'; ctx.strokeStyle = '#ffd477'; ctx.lineWidth = 2;
+  ctx.fillRect(-8, -8, 16, 16); ctx.strokeRect(-8, -8, 16, 16);
+  ctx.beginPath(); ctx.moveTo(-3, -4); ctx.lineTo(-3, 4); ctx.moveTo(3, -4);
+  ctx.lineTo(3, 4); ctx.moveTo(-3, 0); ctx.lineTo(3, 0); ctx.stroke();
+  ctx.font = '600 12px system-ui, "Microsoft YaHei", sans-serif'; ctx.textAlign = 'left';
+  ctx.lineJoin = 'round'; ctx.strokeStyle = '#17313e'; ctx.lineWidth = 4; ctx.fillStyle = '#ffd477';
+  const label = uavBase.properties.name;
+  ctx.strokeText(label, 13, -10); ctx.fillText(label, 13, -10);
+  ctx.restore();
 }
 function drawAbnormalTarget(context, target, now) {
   const {scale} = state;
@@ -627,11 +643,13 @@ function spawnZoneAt([x, y]) {
 }
 
 function hitAt(x, y) {
-  if ($('layer-probes').checked) {
-    const probe = probeRecords.map(f => ({f, distance: Math.hypot(f.geometry.coordinates[0] - x, f.geometry.coordinates[1] - y)}))
-      .filter(p => p.distance < 10 / state.scale).sort((a, b) => a.distance - b.distance)[0];
-    if (probe) return probe.f;
+  if (uavBase && $('layer-uav-base').checked) {
+    const [baseX, baseY] = uavBase.geometry.coordinates;
+    if (Math.max(Math.abs(x - baseX), Math.abs(y - baseY)) * state.scale <= 10) return uavBase;
   }
+  const probe = probeRecords.map(f => ({f, distance: Math.hypot(f.geometry.coordinates[0] - x, f.geometry.coordinates[1] - y)}))
+    .filter(p => p.distance < 10 / state.scale).sort((a, b) => a.distance - b.distance)[0];
+  if (probe) return probe.f;
   if ($('layer-points').checked) {
     const point = points.features.map(f => ({f, distance: Math.hypot(f.geometry.coordinates[0] - x, f.geometry.coordinates[1] - y)}))
       .filter(p => p.distance < 8 / state.scale).sort((a, b) => a.distance - b.distance)[0];
@@ -651,13 +669,13 @@ function showFeature(feature, center = false) {
   state.selected = feature; const target = $('object-detail'); target.replaceChildren();
   window.dispatchEvent(new CustomEvent('map:selection', {detail: {feature}}));
   $('export').disabled = !feature;
-  if (!feature) { target.textContent = '此处没有可选功能区、可见任务点或探头。'; schedule(); return; }
+  if (!feature) { target.textContent = '此处没有可选的地图对象。'; schedule(); return; }
   const title = document.createElement('strong'); title.textContent = feature.properties.name; target.append(title);
   const id = document.createElement('span'); id.textContent = feature.id; target.append(id);
   const fields = {category: '类型', subtype: '二级标签', environment: '环境', area_m2: '面积 m²',
     xyz_m: 'UE XYZ（米）', label_xy_m: '标签 XY（米）', region_id: '所属区域', host_region_id: '所在街区',
     junction: '所属路口', region: '地图分区', xy_m: 'UE XY（米）', yaw_deg: '朝向（度）',
-    ground_z_m: '地面高度（米）'};
+    ground_z_m: '地面高度（米）', building_id: '建筑编号'};
   const dl = document.createElement('dl');
   for (const [key, label] of Object.entries(fields)) {
     let value = feature.properties[key];
@@ -689,12 +707,17 @@ function showFeature(feature, center = false) {
   }
   schedule();
 }
+function pointLayer(feature) {
+  const type = feature.properties.object_type;
+  if (type === 'traffic_probe') return null;
+  return type === 'uav_base' ? 'layer-uav-base' : 'layer-points';
+}
 function resultButton(feature) {
   const button = document.createElement('button'); button.className = 'result'; button.textContent = feature.properties.name;
   const small = document.createElement('small'); small.textContent = feature.id; button.append(small);
   button.onclick = () => {
-    if (feature.properties.object_type === 'traffic_probe') $('layer-probes').checked = true;
-    else if (feature.geometry.type === 'Point') $('layer-points').checked = true;
+    const layer = feature.geometry.type === 'Point' ? pointLayer(feature) : null;
+    if (layer) $(layer).checked = true;
     showFeature(feature, true);
   }; return button;
 }
@@ -717,11 +740,13 @@ $('search').oninput = () => {
   const query = $('search').value.trim().toLowerCase(); const target = $('results'); target.replaceChildren();
   if (!query || !ready) return;
   const visibleZones = zones.features.filter(zone => !hiddenZoneIds.has(zone.id));
-  const matches = [...visibleZones, ...points.features, ...probeRecords].filter(f => [f.id, f.properties.name, f.properties.junction].some(v => String(v || '').toLowerCase().includes(query)));
+  const features = uavBase ? [uavBase, ...visibleZones, ...points.features, ...probeRecords]
+    : [...visibleZones, ...points.features, ...probeRecords];
+  const matches = features.filter(f => [f.id, f.properties.name, f.properties.junction].some(v => String(v || '').toLowerCase().includes(query)));
   for (const f of matches.slice(0, 30)) target.append(resultButton(f));
   if (!matches.length) target.textContent = '没有匹配对象。';
 };
-for (const layer of ['base', 'zones', 'roads', 'probes', 'points']) $(`layer-${layer}`).onchange = schedule;
+for (const layer of ['base', 'zones', 'roads', 'points', 'uav-base']) $(`layer-${layer}`).onchange = schedule;
 $('layer-buildings').onchange = async () => {
   if ($('layer-buildings').checked) {
     try { await ensureBuildings(); } catch (error) { $('layer-buildings').checked = false; $('object-detail').textContent = error.message; }
@@ -800,6 +825,25 @@ async function initialize() {
   for (const id of ['search', 'category', 'layer-points', 'layer-buildings']) $(id).disabled = false;
   $('loading').hidden = true; fit();
   window.dispatchEvent(new Event('map:ready'));
+}
+
+async function refreshUavBase() {
+  try {
+    if (document.hidden) return;
+    const response = await fetch('/api/airsim/uav-base', {signal: AbortSignal.timeout(16_000)});
+    if (!response.ok) return;
+    const {base} = await response.json();
+    const feature = base ? {id: 'CityUAVBase', geometry: {type: 'Point', coordinates: base.xy_m},
+      properties: {name: '无人机基站', object_type: 'uav_base',
+        xyz_m: base.xyz_m, xy_m: base.xyz_m ? undefined : base.xy_m, building_id: base.building_id}} : null;
+    if (JSON.stringify(feature) === JSON.stringify(uavBase)) return;
+    const wasSelected = uavBase && state.selected === uavBase;
+    uavBase = feature;
+    if (wasSelected) showFeature(feature);
+    if ($('search').value) $('search').oninput();
+    schedule();
+  } catch { /* UE 正在更新配置或连接暂时不可用，等待下次读取。 */ }
+  finally { setTimeout(refreshUavBase, 10_000); }
 }
 
 background = new Image(); background.src = './assets/city-map.png'; background.onload = schedule;
@@ -934,6 +978,7 @@ fit();
 if (location.protocol === 'file:') {
   $('loading').textContent = '请先启动本地 HTTP 服务，再打开终端显示的地址。';
 } else {
+  void refreshUavBase();
   initialize().catch(error => {
     $('loading').hidden = false; $('loading').textContent = error.message + '；请检查 Map 文件夹，再刷新页面。';
   });

@@ -54,7 +54,7 @@ def vehicle_airborne(client, settings, name, position_ned, scale):
     return landed == 1
 
 
-def editor_log():
+def editor_project():
     if os.name != "nt":
         raise RuntimeError("UE world-coordinate calibration currently requires the local Windows editor")
     query = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Where-Object {$_.Name -match '^(UE4Editor|UnrealEditor)\\.exe$'} | Select-Object -ExpandProperty CommandLine"
@@ -64,8 +64,11 @@ def editor_log():
     match = re.search(r'"([^"\r\n]+\.uproject)"|(?<!\S)([^"\s]+\.uproject)(?=\s|$)', commands, re.IGNORECASE)
     if not match:
         raise RuntimeError("Cannot locate the running Unreal editor project")
-    project = Path(match.group(1) or match.group(2))
-    logs = list((project.parent / "Saved" / "Logs").glob("*.log"))
+    return Path(match.group(1) or match.group(2))
+
+
+def editor_log():
+    logs = list((editor_project().parent / "Saved" / "Logs").glob("*.log"))
     if not logs:
         raise RuntimeError("Unreal editor log is unavailable")
     return max(logs, key=lambda p: p.stat().st_mtime)

@@ -2,10 +2,10 @@
   "coordinate_system": "UE_WORLD_METRES",
   "altitude_rules": {
     "layers_agl_m": [15, 20, 25, 30, 40, 50, 60, 90, 120],
-    "vertical_margin_m": 5,
+    "vertical_margin_m": 0,
     "drone_radius_m": 0.5,
-    "gap_margin_m": 1,
-    "cruise_margin_m": 2
+    "gap_margin_m": 0,
+    "cruise_margin_m": 0
   },
   "nodes": [
     {

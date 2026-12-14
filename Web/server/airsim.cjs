@@ -4,6 +4,7 @@ const path = require('node:path');
 const net = require('node:net');
 const {spawn} = require('node:child_process');
 const readline = require('node:readline');
+const PythonRuntime = require('./python.cjs');
 
 const BOUNDARY = 'uavframe';
 const UE_VIDEO_PORT = 41460;
@@ -20,6 +21,8 @@ module.exports = class AirsimController {
   constructor({root, spawnProcess = spawn}) {
     this.root = root;
     this.spawnProcess = spawnProcess;
+    this.python = new PythonRuntime({root, spawnProcess});
+    this.baseRequest = null;
     this.bridge = null;
     this.nextBridgeStart = this.lastLiveRequest = 0;
     this.capturing = true;
@@ -222,6 +225,14 @@ module.exports = class AirsimController {
     })};
   }
 
+  async sendUavBase(response) {
+    this.baseRequest ??= this.python.request('uav_base', {}, {channel: 'uav-base'}).finally(() => {
+      this.baseRequest = null;
+    });
+    try { send(response, 200, {base: await this.baseRequest}); }
+    catch { send(response, 503, {error: '暂时无法读取无人机基站配置'}); }
+  }
+
   handle(request, response, url) {
     if (this.closed) { send(response, 503, {error: '网页服务已停止。'}); return; }
     const pathname = decodeURIComponent(url.pathname);
@@ -229,6 +240,7 @@ module.exports = class AirsimController {
       response.writeHead(405, {Allow: 'GET, HEAD'}); response.end(); return;
     }
     if (pathname === '/api/airsim/stream') { this.openStream(request, response, url); return; }
+    if (pathname === '/api/airsim/uav-base') { void this.sendUavBase(response); return; }
     if (pathname === '/api/airsim/state') {
       const camera = url.searchParams.get('camera') || this.selectedCamera;
       if (camera.length > 128 || /[\x00-\x1f]/.test(camera)) {
@@ -254,6 +266,7 @@ module.exports = class AirsimController {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.python.close();
     clearInterval(this.idleTimer);
     const child = this.bridge;
     this.bridge = null;
