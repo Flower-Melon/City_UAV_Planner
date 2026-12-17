@@ -4,7 +4,7 @@
 
 ## 本机启动
 
-1. 确保 `Documents\AirSim\settings.json` 已按本平台要求配置好（包含 `UAV_01`–`UAV_05`、机载 `recon` 或 `0` 下视相机、外置相机 `forest_inspector` 及 `ApiServerPort: 41452`），然后在 UE4 编辑器中手动打开 `Overview` 关卡并点击 Play。
+1. 双击桌面的 **AirSim - 森林**，等 `Overview` 关卡加载后点击 Play。[快捷方式设置](../README.md#启动仿真)会为 UE4 指定森林配置。该配置应包含 `UAV_01`–`UAV_05`、机载 `recon` 或 `0` 下视相机、外置相机 `forest_inspector` 及 `ApiServerPort: 41452`。
 2. 在项目根目录启动网页服务：
 
 ```powershell
@@ -54,7 +54,7 @@ node server/index.cjs
      ```
    - 按需可选覆盖 `FOREST_PYTHON` 或端口配置（若 AirSim 使用非 `41452` 端口，需同步修改 `FOREST_RPC_PORT`）。
 4. **启动 UE4 仿真与本地网页服务**
-   - 确认 `Documents\AirSim\settings.json` 已配置 `UAV_01`–`UAV_05`、下视相机 `recon` 或 `0` 与 `forest_inspector` 相机以及 `ApiServerPort: 41452`，且工程已启用 `PythonScriptPlugin`，然后在 UE4 编辑器中手动打开 `Overview` 关卡并点击 Play。
+   - 确认工程已启用 `PythonScriptPlugin`。用 **AirSim - 森林** 快捷方式启动，或在启动 UE4 时传入 `-settings="森林配置文件的绝对路径"`，打开 `Overview` 关卡并点击 Play。桥接程序通过 AirSim 读取当前仿真实际加载的配置。
    - 在项目根目录启动网页服务（会自动拉起默认浏览器访问 <http://127.0.0.1:8775/index.html>）：
      ```powershell
      node server/index.cjs

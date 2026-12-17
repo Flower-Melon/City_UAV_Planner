@@ -46,9 +46,6 @@ scene_lock = threading.Lock()
 stop = threading.Event()
 active_legs = set()
 previous_positions = {}
-settings_path = Path.home() / 'Documents' / 'AirSim' / 'settings.json'
-settings = json.loads(settings_path.read_text(encoding='utf-8-sig')) if settings_path.is_file() else {}
-external_physics = settings.get('PhysicsEngineName') == 'ExternalPhysicsEngine'
 mission_id = None
 port = int(sys.argv[1])
 clients = threading.local()
@@ -58,6 +55,15 @@ def client():
     if not hasattr(clients, 'rpc'):
         clients.rpc = airsim.MultirotorClient(ip='127.0.0.1', port=port, timeout_value=4)
     return clients.rpc
+
+
+def simulation_settings(rpc):
+    # UE 的 -settings 参数可以覆盖 Documents 下的默认文件。以本次 Play 实际加载的配置为准。
+    return json.loads(rpc.getSettingsString())
+
+
+def uses_external_physics(settings):
+    return settings.get('PhysicsEngineName') == 'ExternalPhysicsEngine'
 
 
 def reset_connection():
@@ -234,7 +240,7 @@ def scene_frame(rpc, args):
         return jpeg_frame(rpc.simGetImage(INSPECTOR, airsim.ImageType.Scene, external=True))
 
 
-def snapshot(rpc, vehicle, save_path, ref_ground_z):
+def snapshot(rpc, vehicle, save_path, ref_ground_z, settings):
     # No forward-camera fallback: only calibrated nadir frames are geolocated.
     # Query only a named camera from settings, never an unconfigured forward view.
     cameras = settings.get('Vehicles', {}).get(vehicle, {}).get('Cameras', {})
@@ -345,6 +351,7 @@ def station_pad_poses(rpc, refresh=False):
 def park_on_station_pads(rpc, pad_poses):
     if not pad_poses:
         return
+    external_physics = uses_external_physics(simulation_settings(rpc))
     was_paused = rpc.simIsPause()
     rpc.simPause(True)
     try:
@@ -471,7 +478,8 @@ def operation(op, args):
             assert_scene(rpc)
             if rpc.simIsPause():
                 raise RuntimeError('仿真已暂停')
-            leg_args = dict(args, external=external_physics)
+            settings = simulation_settings(rpc)
+            leg_args = dict(args, external=uses_external_physics(settings))
             if args.get('land'):
                 pad = station_pad_poses(rpc).get(name)
                 if pad:
@@ -487,7 +495,7 @@ def operation(op, args):
                 else:
                     target_recon_dir = ROOT / 'output' / 'recon'
                 path = target_recon_dir / (args['frame'] + '_raw.png')
-                return snapshot(rpc, name, path, args['ground'])
+                return snapshot(rpc, name, path, args['ground'], settings)
             return {}
         finally:
             with mission_lock:
@@ -496,6 +504,7 @@ def operation(op, args):
         if not rpc.ping():
             raise RuntimeError('AirSim 连接失败')
         assert_scene(rpc)
+        external_physics = uses_external_physics(simulation_settings(rpc))
         paused = rpc.simIsPause()
         pad_poses = station_pad_poses(rpc)
         drones = []
