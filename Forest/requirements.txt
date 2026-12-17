@@ -1,0 +1,9 @@
+airsim==1.8.1
+langgraph
+langchain-core
+langchain-openai
+python-dotenv
+numpy
+Pillow>=10,<13
+ultralytics
+opencv-python

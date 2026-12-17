@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>森林无人机巡查平台</title>
+    <link rel="stylesheet" href="/css/console.css" />
+    <link rel="stylesheet" href="/css/mission.css" />
+    <link rel="stylesheet" href="/css/dock.css" />
+    <script defer src="/js/spatial.js"></script>
+    <script defer src="/js/map.js"></script>
+    <script defer src="/js/flight-settings.js"></script>
+    <script defer src="/js/airsim.js"></script>
+    <script defer src="/js/workspace.js"></script>
+  </head>
+  <body>
+    <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="i-forest" viewBox="0 0 24 24">
+        <path d="M12 2 5 11h4l-3 5h5v5h2v-5h5l-3-5h4L12 2Z" />
+      </symbol>
+      <symbol id="i-drone" viewBox="0 0 24 24">
+        <path d="m6 6 4 4m4 4 4 4M6 18l4-4m4-4 4-4" />
+        <rect x="9" y="9" width="6" height="6" rx="2" />
+        <circle cx="5" cy="5" r="2" />
+        <circle cx="19" cy="5" r="2" />
+        <circle cx="5" cy="19" r="2" />
+        <circle cx="19" cy="19" r="2" />
+      </symbol>
+      <symbol id="i-task" viewBox="0 0 24 24">
+        <path d="M8 5H5v15h14V5h-3M8 12h8m-8 4h5" />
+        <rect x="8" y="3" width="8" height="4" rx="1" />
+      </symbol>
+      <symbol id="i-scene" viewBox="0 0 24 24">
+        <path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5" />
+      </symbol>
+      <symbol id="i-map" viewBox="0 0 24 24">
+        <path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Zm6-3v15m6-12v15" />
+      </symbol>
+      <symbol id="i-focus" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="6" />
+        <path d="M12 2v4m0 12v4M2 12h4m12 0h4" />
+      </symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24">
+        <path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6" />
+      </symbol>
+      <symbol id="i-video" viewBox="0 0 24 24">
+        <rect x="3" y="6" width="12" height="12" rx="2" />
+        <path d="m15 10 6-3v10l-6-3" />
+      </symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M5 12h14m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-panel" viewBox="0 0 24 24">
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <path d="M3 15h18" />
+      </symbol>
+      <symbol id="i-history" viewBox="0 0 24 24">
+        <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+        <path d="M3 3v5h5m4-1v5l3 2" />
+      </symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24">
+        <path d="M4 7h16M4 17h16M9 4v6M15 14v6" />
+      </symbol>
+      <symbol id="i-area-rect" viewBox="0 0 24 24">
+        <rect x="4" y="6" width="16" height="12" rx="1.5" />
+      </symbol>
+      <symbol id="i-area-circle" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="7.5" />
+        <circle cx="12" cy="12" r="1.5" />
+      </symbol>
+      <symbol id="i-area-polygon" viewBox="0 0 24 24">
+        <path d="m12 4 7 5-2.5 9.5h-9L5 9l7-5Z" />
+      </symbol>
+    </svg>
+
+    <header class="app-header">
+      <div class="app-brand">
+        <span class="app-mark"><svg aria-hidden="true"><use href="#i-forest" /></svg></span>
+        <h1>森林无人机巡查平台</h1>
+      </div>
+      <div class="app-status">
+        <span id="workspace-connection" class="connection-state" role="status" data-state="pending">正在连接仿真</span>
+        <button id="workspace-fleet" class="readout" type="button" data-workspace-tab="fleet-tab" aria-label="查看机队">
+          <svg aria-hidden="true"><use href="#i-drone" /></svg><span>在飞</span><strong id="workspace-airborne">—</strong><span class="readout-divider">/</span><strong id="workspace-fleet-total">—</strong>
+        </button>
+        <button class="header-action" type="button" data-open-camera-wall>
+          <svg aria-hidden="true"><use href="#i-video" /></svg><span>监控墙</span>
+        </button>
+        <button class="header-action" type="button" data-open-flight-settings>
+          <svg aria-hidden="true"><use href="#i-sliders" /></svg><span>飞行设置</span>
+        </button>
+        <button id="workspace-task" class="workspace-task-jump icon-action" type="button" data-show-task aria-label="前往任务指挥" title="前往任务指挥">
+          <svg aria-hidden="true"><use href="#i-task" /></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside id="llm-panel" class="mission-column" aria-labelledby="mission-title">
+        <header class="mission-heading">
+          <h2 id="mission-title" tabindex="-1">任务指挥</h2>
+          <div class="mission-heading-actions">
+            <button id="mode-history" type="button" aria-pressed="false">
+              <svg aria-hidden="true"><use href="#i-history" /></svg><span>实验回放</span>
+            </button>
+            <button id="reset-all" type="button" title="终止当前任务并复位全部无人机">全局复位</button>
+          </div>
+        </header>
+        <div class="sidebar-content mission-body">
+          <p id="notice" class="llm-status" role="status" aria-live="polite">正在加载工作台…</p>
+
+          <section id="command">
+            <div id="allocator-card" class="llm-allocator">
+              <div class="composer-header">
+                <span class="field">高空侦察与协同灭火</span>
+                <span id="model" class="model-badge" title="当前分配模型">正在读取模型…</span>
+              </div>
+
+              <div class="alloc-context-box">
+                <div class="alloc-row">
+                  <span class="alloc-key">任务范围</span>
+                  <div class="alloc-val">
+                    <span id="cmd-area-text" class="alloc-area-badge" data-ready="false">未划定区域</span>
+                    <button id="cmd-goto-scene" type="button" class="alloc-link-btn">去划区</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="alloc-actions single">
+                <button id="start-auto" class="primary full" type="button">
+                  <span>启动高空侦察与协同灭火</span><svg aria-hidden="true"><use href="#i-arrow" /></svg>
+                </button>
+              </div>
+            </div>
+
+            <div id="live" class="live-controls" hidden>
+              <button id="pause" type="button">暂停</button>
+              <button id="stop" class="danger" type="button">停止</button>
+            </div>
+          </section>
+
+          <section id="history" class="history-panel" hidden>
+            <div class="history-card">
+              <label class="field" for="records">历史任务记录</label>
+              <select id="records" aria-label="历史任务"></select>
+              <div id="playback" class="playback-controls" hidden>
+                <input type="range" min="0" value="0" id="cursor" aria-label="回放时间" />
+                <div class="playback-bar">
+                  <button id="play" type="button">播放</button>
+                  <span id="moment"></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section id="progress" class="progress-panel" hidden>
+            <div class="mission-briefing">
+              <div class="briefing-heading">
+                <h3 id="state"></h3>
+                <span id="counter"></span>
+              </div>
+              <div id="mission-phase-bar" class="mission-phase-bar" hidden></div>
+              <progress id="bar"></progress>
+              <div id="running" class="running-list"></div>
+              <p id="metrics" class="metrics-summary"></p>
+            </div>
+
+            <section id="briefing-block" class="briefing-feed llm-briefing-card" hidden>
+              <div class="llm-section-heading">
+                <h3>当前态势研判</h3>
+                <span id="briefing-badge" class="llm-stats-badge" hidden></span>
+              </div>
+              <p id="briefing-summary" class="briefing-summary-text" aria-live="polite"></p>
+              <div id="briefing-advice" class="briefing-advice" hidden>
+                <strong>关注重点</strong>
+                <p id="briefing-focus"></p>
+              </div>
+              <div id="briefing-sources" class="briefing-sources" aria-label="研判引用依据" hidden></div>
+              <p id="briefing-state" class="briefing-state" role="status" hidden></p>
+            </section>
+
+            <section id="allocations-block" class="briefing-feed llm-decision-section" hidden>
+              <div class="llm-section-heading">
+                <h3>大模型指挥决策</h3>
+                <span id="llm-stats-badge" class="llm-stats-badge" hidden></span>
+              </div>
+              <div id="llm-live-banner" class="llm-live-banner" hidden></div>
+              <div id="allocations" class="briefing-event-list"></div>
+            </section>
+
+            <section id="overview-block" class="briefing-feed" hidden>
+              <h3>高空风险分区图</h3>
+              <div class="overview-card">
+                <button id="overview-open" class="overview-thumb-btn" type="button" title="点击放大查看高空风险分区图">
+                  <img id="overview-image" alt="高空风险分区分析图" />
+                </button>
+                <div id="overview-zones" class="overview-zone-chips"></div>
+              </div>
+            </section>
+
+            <section id="fleet-alloc-block" class="briefing-feed" hidden>
+              <h3>机队实时分工与载荷</h3>
+              <div id="fleet-alloc-list" class="briefing-event-list"></div>
+            </section>
+
+            <section id="incidents-block" class="briefing-feed" hidden>
+              <h3>火情事件</h3>
+              <div id="incidents" class="briefing-event-list"></div>
+            </section>
+
+            <section id="events-block" class="briefing-feed">
+              <div class="events-header">
+                <h3>事件时间线 <span id="events-count" class="events-count"></span></h3>
+                <button id="events-order" class="events-order-btn" type="button" title="切换时间顺序">最新在前</button>
+              </div>
+              <div id="events-filters" class="events-filters" role="group" aria-label="事件类型筛选">
+                <button type="button" class="event-filter-chip" data-event-filter="all" aria-pressed="true">全部</button>
+                <button type="button" class="event-filter-chip" data-event-filter="briefing" aria-pressed="false">研判</button>
+                <button type="button" class="event-filter-chip" data-event-filter="fire" aria-pressed="false">火情</button>
+                <button type="button" class="event-filter-chip" data-event-filter="dispatch" aria-pressed="false">调度</button>
+                <button type="button" class="event-filter-chip" data-event-filter="recon" aria-pressed="false">复查</button>
+                <button type="button" class="event-filter-chip" data-event-filter="flight" aria-pressed="false">航务</button>
+              </div>
+              <div id="events" class="briefing-event-list timeline-list"></div>
+            </section>
+          </section>
+        </div>
+      </aside>
+
+      <section id="workspace-stage" class="workspace-stage" aria-label="巡查主视图">
+        <div class="stage-heading">
+          <div class="stage-title-group">
+            <h2><svg aria-hidden="true"><use href="#i-map" /></svg>任务视图</h2>
+            <span id="aoi" class="stage-aoi-badge" title="当前任务范围">未划定区域</span>
+          </div>
+          <div class="stage-actions">
+            <div id="stage-view-switch" class="stage-view-switch" role="group" aria-label="任务画面" hidden>
+              <button id="stage-show-map" class="stage-view" type="button" aria-controls="stage-map" aria-pressed="true">地图</button>
+              <button id="stage-show-camera" class="stage-view" type="button" aria-controls="stage-camera" aria-pressed="false">机载画面</button>
+            </div>
+            <button id="stage-camera-toggle" class="stage-view" type="button" aria-pressed="true" hidden>
+              <svg aria-hidden="true"><use href="#i-video" /></svg><span>机载画面</span>
+            </button>
+            <button class="stage-view" type="button" data-workspace-tab="scene-tab">
+              <svg aria-hidden="true"><use href="#i-scene" /></svg><span>场景编辑</span>
+            </button>
+            <button class="stage-view" type="button" data-workspace-tab="fleet-tab">
+              <svg aria-hidden="true"><use href="#i-drone" /></svg><span>机队</span>
+            </button>
+            <button id="workspace-fullscreen" class="stage-view" type="button" aria-pressed="false" aria-label="全屏工作台" title="全屏工作台">
+              <svg aria-hidden="true"><use href="#i-expand" /></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="stage-content">
+          <div id="stage-map" class="stage-map">
+            <section class="map-panel" aria-label="森林正射图与任务范围">
+              <canvas id="map" aria-label="森林正射图与任务范围"></canvas>
+              <div class="map-bottom-left">
+                <div class="map-tools" aria-label="地图缩放">
+                  <button id="plus" type="button" aria-label="放大">＋</button>
+                  <button id="minus" type="button" aria-label="缩小">－</button>
+                  <button id="fit" type="button" aria-label="查看全图" title="显示全部森林">
+                    <svg aria-hidden="true"><use href="#i-focus" /></svg>
+                  </button>
+                </div>
+                <div class="map-scale-bar" aria-hidden="true">
+                  <span class="north-tag">↑ N</span>
+                  <div id="scale"></div>
+                </div>
+              </div>
+              <div id="hint" role="status">正在加载地形…</div>
+            </section>
+            <div class="stage-footer">
+              <div id="legend" class="map-key" data-legend-mode="mission" aria-label="地图符号图例">
+                <span class="key-road">林道</span>
+                <span class="key-fire">明火</span>
+                <span class="key-smoke">烟雾</span>
+                <span class="key-drone">无人机</span>
+                <span class="key-plan">计划航线</span>
+                <span class="key-done">已执行</span>
+              </div>
+              <div id="coords">X — · Y — m</div>
+            </div>
+          </div>
+
+          <section id="stage-camera" class="stage-camera" aria-label="任务画面" hidden>
+            <div id="stage-drone-view" class="stage-drone-view">
+              <div class="stage-camera-heading">
+                <div class="stage-camera-source">
+                  <svg aria-hidden="true"><use href="#i-video" /></svg>
+                  <select id="stage-camera-drone" aria-label="选择机载画面的无人机"></select>
+                  <span id="stage-camera-role"></span>
+                </div>
+                <div class="stage-actions">
+                  <button id="stage-camera-locate" class="stage-view" type="button" aria-label="在地图上定位当前无人机" title="定位无人机">
+                    <svg aria-hidden="true"><use href="#i-focus" /></svg>
+                  </button>
+                  <button id="stage-camera-expand" class="stage-view" type="button" aria-pressed="false" aria-label="放大机载画面" title="放大机载画面">
+                    <svg aria-hidden="true"><use href="#i-expand" /></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="camera-view stage-camera-view">
+                <canvas id="stage-camera-image" role="img" aria-label="无人机第三人称实时画面" hidden></canvas>
+                <div id="stage-camera-message" class="camera-placeholder" role="status">正在连接机载画面…</div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <aside class="workspace-dock" aria-label="巡查工具">
+        <div class="dock-bar">
+          <div class="workspace-tabs" role="tablist" aria-label="巡查工具">
+            <button id="fleet-tab" type="button" role="tab" aria-selected="true" aria-controls="uav-camera-panel">
+              <svg aria-hidden="true"><use href="#i-drone" /></svg>机队 <span id="fleet-tab-count" class="tab-count" hidden>0</span>
+            </button>
+            <button id="scene-tab" type="button" role="tab" aria-selected="false" aria-controls="scene-dock-panel" tabindex="-1">
+              <svg aria-hidden="true"><use href="#i-scene" /></svg>场景编辑
+              <span id="scene-tab-count" class="tab-count" hidden>0</span>
+              <span id="scene-tab-dirty" class="tab-dirty-dot" title="草稿未同步" hidden></span>
+            </button>
+          </div>
+          <button id="workspace-dock-toggle" class="dock-toggle" type="button" aria-expanded="true" aria-controls="workspace-dock-content">
+            <svg aria-hidden="true"><use href="#i-panel" /></svg><span>收起工具面板</span>
+          </button>
+        </div>
+
+        <div id="workspace-dock-content" class="dock-content">
+          <section id="uav-camera-panel" class="dock-panel camera-panel fleet-panel" role="tabpanel" aria-labelledby="fleet-tab">
+            <div class="camera-heading dock-toolbar">
+              <h2 class="sr-only">无人机机队</h2>
+              <div class="camera-wall-heading">
+                <h2 id="camera-wall-title">机队监控墙</h2>
+                <span id="camera-wall-context"></span>
+              </div>
+              <div class="fleet-readout">
+                <span id="airsim-status" role="status">正在连接 AirSim…</span>
+                <div class="fleet-summary" aria-label="机队概况">
+                  <div><strong id="fleet-total">—</strong><span>在线</span></div>
+                  <div><strong id="fleet-active">—</strong><span>飞行</span></div>
+                  <div><strong id="fleet-idle">—</strong><span>待命</span></div>
+                </div>
+              </div>
+              <div class="camera-controls">
+                <select id="camera-wall-filter" aria-label="监控墙显示范围">
+                  <option value="all">全部无人机</option>
+                  <option value="airborne" selected>飞行中</option>
+                </select>
+                <button id="camera-back" type="button" hidden>返回总览</button>
+                <button id="camera-close" type="button" autofocus>关闭</button>
+                <button id="fleet-flight-open" class="fleet-settings-trigger" type="button" aria-haspopup="dialog" aria-controls="fleet-flight-dialog">飞行设置</button>
+                <button id="camera-expand" type="button" aria-haspopup="dialog" aria-controls="camera-dialog" aria-expanded="false">监控墙</button>
+              </div>
+            </div>
+            <div class="fleet-body">
+              <div id="fleet-roster">
+                <p id="fleet-roster-empty" class="fleet-roster-empty" role="status">等待仿真连接</p>
+                <table id="fleet-table" aria-label="在线无人机" hidden>
+                  <thead>
+                    <tr>
+                      <th scope="col">无人机</th>
+                      <th scope="col">状态</th>
+                      <th scope="col">速度 <small>m/s</small></th>
+                      <th scope="col" class="fleet-coordinates">位置 <small>X / Y / Z · m</small></th>
+                      <th scope="col" class="fleet-operations">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="fleet-roster-rows"></tbody>
+                </table>
+              </div>
+              <div id="fleet-wall" hidden>
+                <div id="fleet-empty" class="fleet-empty" role="status">
+                  <div>
+                    <strong id="fleet-empty-title">等待仿真连接</strong>
+                    <p id="fleet-empty-message">连接后将在这里显示飞行中无人机的实时画面。</p>
+                  </div>
+                </div>
+                <div id="drone-cameras" class="camera-grid fleet-grid"></div>
+              </div>
+            </div>
+          </section>
+
+          <div id="scene-dock-panel" class="dock-panel scene-panel" role="tabpanel" aria-labelledby="scene-tab" data-area-ready="false" hidden>
+            <div class="dock-toolbar scene-toolbar">
+              <ol class="scene-stepper" aria-label="场景编辑步骤">
+                <li class="scene-step" data-step="area"><span class="step-index">1</span><span>划定区域</span></li>
+                <li class="scene-step-sep" aria-hidden="true">→</li>
+                <li class="scene-step" data-step="marks"><span class="step-index">2</span><span>标注火情</span></li>
+              </ol>
+              <div class="scene-sync-group">
+                <span id="dirty" class="sync-badge" data-state="draft">本地草稿</span>
+                <button id="unlock-scene" type="button" hidden>解锁编辑</button>
+                <button id="clear" class="danger" type="button">清空</button>
+                <button id="apply" class="dock-primary" type="button">应用场景</button>
+              </div>
+            </div>
+
+            <div class="dock-split scene-layout">
+              <section class="scene-card scene-region" aria-labelledby="scene-region-title">
+                <div class="scene-section-heading">
+                  <h2 id="scene-region-title">任务区域</h2>
+                  <span id="scene-area-summary" class="scene-area-pill">未划定</span>
+                </div>
+                <div class="region-grid region-draw-grid" role="group" aria-label="绘制区域">
+                  <button type="button" class="region-tile" data-tool="rect" aria-pressed="false">
+                    <svg aria-hidden="true"><use href="#i-area-rect" /></svg><span>矩形</span>
+                  </button>
+                  <button type="button" class="region-tile" data-tool="circle" aria-pressed="false">
+                    <svg aria-hidden="true"><use href="#i-area-circle" /></svg><span>圆形</span>
+                  </button>
+                  <button type="button" class="region-tile" data-tool="polygon" aria-pressed="false">
+                    <svg aria-hidden="true"><use href="#i-area-polygon" /></svg><span>多边形</span>
+                  </button>
+                </div>
+                <div class="region-controls">
+                  <label id="radius-label" class="region-param" hidden>
+                    <span id="radius-title">圆形半径</span>
+                    <span class="region-param-input"><input id="radius" type="number" min="10" max="4500" value="100" /><small>m</small></span>
+                  </label>
+                  <div class="region-status-row">
+                    <span id="region-hint" class="region-hint">选择形状后在地图上绘制任务区域</span>
+                    <button id="finish" type="button" class="tool-confirm" hidden>完成圈选</button>
+                    <button id="cancel" type="button" hidden>取消</button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="scene-card scene-targets" aria-labelledby="mark-count">
+                <div class="scene-section-heading">
+                  <h2 id="mark-count">场景标记 · 0</h2>
+                  <span id="in-area" hidden>范围内 0 处</span>
+                </div>
+                <div class="scene-tool-group" role="group" aria-label="火情标注工具">
+                  <button type="button" data-tool="fire" aria-pressed="false"><i class="dot"></i>添加明火</button>
+                  <button type="button" data-tool="smoke" aria-pressed="false"><i class="dot smoke"></i>添加烟雾</button>
+                </div>
+                <div id="marks" class="abnormal-list" aria-label="场景标记列表"></div>
+                <p id="marks-empty" class="muted">请先划定任务区域，再添加明火或烟雾。</p>
+              </section>
+
+              <section class="scene-card scene-inspector" aria-label="标记详情与实时仿真">
+                <p id="scene-inspector-empty" class="dock-placeholder">选择一处标记查看坐标详情与实时仿真俯瞰视角。</p>
+                <div id="scene-detail" class="scene-detail" hidden>
+                  <div class="scene-detail-body">
+                    <div class="scene-detail-info">
+                      <div>
+                        <header class="scene-detail-heading">
+                          <h2 id="scene-detail-title">标记详情</h2>
+                          <span id="scene-detail-status" class="scene-detail-status">本地草稿</span>
+                        </header>
+                        <dl class="scene-facts">
+                          <div>
+                            <dt>坐标 <small>X / Y · m</small></dt>
+                            <dd id="scene-detail-coords">—</dd>
+                          </div>
+                          <div>
+                            <dt>任务范围</dt>
+                            <dd id="scene-detail-area">—</dd>
+                          </div>
+                        </dl>
+                      </div>
+                      <div class="scene-detail-actions">
+                        <button id="inspector-locate" type="button">定位</button>
+                        <button id="inspector-delete" class="abnormal-remove" type="button">删除</button>
+                      </div>
+                    </div>
+                    <div class="scene-preview">
+                      <div class="scene-preview-stage">
+                        <span id="inspector-preview-tag" class="scene-preview-tag" data-live="false">实时俯瞰</span>
+                        <div class="scene-preview-controls">
+                          <button id="inspector-camera" type="button" title="放大查看实时画面" hidden>放大</button>
+                        </div>
+                        <canvas id="inspector-preview-canvas" role="img" aria-label="标记点实时仿真俯瞰视角" hidden></canvas>
+                        <div id="inspector-preview-empty" class="scene-preview-empty">
+                          <p id="inspector-preview-msg">应用场景后可预览实时仿真俯瞰视角</p>
+                          <button id="inspector-preview-action" type="button" class="dock-primary" hidden>应用场景并预览</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <dialog id="edit-mark" class="console-dialog" aria-labelledby="edit-mark-title">
+      <div class="console-dialog-heading">
+        <h2 id="edit-mark-title">编辑标记</h2>
+        <form method="dialog"><button type="submit">关闭</button></form>
+      </div>
+      <div class="console-dialog-body">
+        <div class="console-dialog-row">
+          <select id="kind" aria-label="标记类型">
+            <option value="fire">明火</option>
+            <option value="smoke">烟雾</option>
+          </select>
+          <button id="update-kind" class="primary" type="button">应用类型</button>
+        </div>
+        <div class="console-dialog-actions">
+          <button id="camera" type="button">查看实景</button>
+          <button id="delete-kind" class="danger" type="button">删除</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="picture" class="console-dialog picture-dialog" aria-labelledby="picture-title">
+      <div class="console-dialog-heading">
+        <h2 id="picture-title">观测实景</h2>
+        <form method="dialog"><button type="submit" autofocus>关闭</button></form>
+      </div>
+      <div class="picture-frame">
+        <img id="photo" alt="观测画面" />
+        <canvas id="photo-live" role="img" aria-label="实时仿真俯瞰视角" hidden></canvas>
+        <p id="photo-error" class="picture-error" hidden>无法加载该航拍图像，可能已被清理。</p>
+      </div>
+    </dialog>
+
+    <dialog id="fleet-flight-dialog" class="fleet-flight-dialog" aria-labelledby="fleet-flight-title">
+      <form id="fleet-flight-form">
+        <div class="fleet-flight-heading">
+          <h2 id="fleet-flight-title">飞行设置</h2>
+          <button id="fleet-flight-close" type="button" aria-label="关闭飞行设置" autofocus>×</button>
+        </div>
+        <div class="fleet-flight-body">
+          <label class="fleet-flight-drone" for="fleet-flight-drone">
+            <span>无人机</span>
+            <select id="fleet-flight-drone" disabled>
+              <option value="">暂无无人机</option>
+            </select>
+          </label>
+          <fieldset id="fleet-flight-fields" class="fleet-flight-fields" disabled>
+            <legend class="sr-only">所选无人机的飞行参数</legend>
+            <div id="fleet-flight-inputs" class="fleet-flight-inputs"></div>
+          </fieldset>
+        </div>
+        <div class="fleet-flight-footer">
+          <p id="fleet-flight-status" role="status">保存后用于新提交的任务</p>
+          <div>
+            <button id="fleet-flight-reset" type="button" disabled>恢复默认</button>
+            <button id="fleet-flight-save" type="submit" disabled>保存</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="camera-dialog" class="camera-dialog" aria-labelledby="camera-wall-title"></dialog>
+  </body>
+</html>

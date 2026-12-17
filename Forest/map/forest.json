@@ -1,0 +1,942 @@
+{
+  "scene": "Overview",
+  "frame": "airsim_global_ned_m",
+  "image": "/assets/forest-map.webp",
+  "bounds": [
+    -1135,
+    -1835,
+    2165,
+    1465
+  ],
+  "terrain_bounds": [
+    -996.249,
+    -1701.402,
+    2027.751,
+    1330.483
+  ],
+  "categories": {
+    "ridge": "山脊",
+    "forest": "林区",
+    "valley": "河谷"
+  },
+  "zones": [
+    {
+      "bounds": [
+        660,
+        -1470,
+        1520,
+        -680
+      ],
+      "color": "#c5b0ea",
+      "name": "西北山脊",
+      "category": "ridge",
+      "id": "F-01"
+    },
+    {
+      "bounds": [
+        660,
+        -660,
+        1450,
+        115
+      ],
+      "color": "#8ad3ac",
+      "name": "北部林区",
+      "category": "forest",
+      "id": "F-02"
+    },
+    {
+      "bounds": [
+        350,
+        135,
+        1000,
+        960
+      ],
+      "color": "#8ad3ac",
+      "name": "东部林道",
+      "category": "forest",
+      "id": "F-03"
+    },
+    {
+      "bounds": [
+        -220,
+        -1420,
+        625,
+        -680
+      ],
+      "color": "#8ad3ac",
+      "name": "西部林区",
+      "category": "forest",
+      "id": "F-04"
+    },
+    {
+      "bounds": [
+        -200,
+        -660,
+        630,
+        115
+      ],
+      "color": "#87cced",
+      "name": "中央河谷",
+      "category": "valley",
+      "id": "F-05"
+    },
+    {
+      "bounds": [
+        -830,
+        -870,
+        -240,
+        650
+      ],
+      "color": "#c5b0ea",
+      "name": "南部山脊",
+      "category": "ridge",
+      "id": "F-06"
+    }
+  ],
+  "points": [
+    {
+      "id": "P-001",
+      "name": "火情点 01",
+      "actor": "P_Fire_Smoke_1",
+      "zone": "F-02",
+      "position": [
+        704.01,
+        -320.02,
+        209.63
+      ]
+    },
+    {
+      "id": "P-002",
+      "name": "火情点 02",
+      "actor": "P_Fire_Smoke_10",
+      "zone": "F-05",
+      "position": [
+        -166.56,
+        -383.01,
+        158.48
+      ]
+    },
+    {
+      "id": "P-003",
+      "name": "火情点 03",
+      "actor": "P_Fire_Smoke_102",
+      "zone": null,
+      "position": [
+        996.08,
+        -668.09,
+        148.98
+      ]
+    },
+    {
+      "id": "P-004",
+      "name": "火情点 04",
+      "actor": "P_Fire_Smoke_105",
+      "zone": null,
+      "position": [
+        1789.35,
+        -428.47,
+        39.08
+      ]
+    },
+    {
+      "id": "P-005",
+      "name": "火情点 05",
+      "actor": "P_Fire_Smoke_109",
+      "zone": "F-01",
+      "position": [
+        677.35,
+        -1127.38,
+        110.78
+      ]
+    },
+    {
+      "id": "P-006",
+      "name": "火情点 06",
+      "actor": "P_Fire_Smoke_11",
+      "zone": "F-01",
+      "position": [
+        945.26,
+        -1165.69,
+        142.12
+      ]
+    },
+    {
+      "id": "P-007",
+      "name": "火情点 07",
+      "actor": "P_Fire_Smoke_125",
+      "zone": "F-05",
+      "position": [
+        435.45,
+        -590.58,
+        214.08
+      ]
+    },
+    {
+      "id": "P-008",
+      "name": "火情点 08",
+      "actor": "P_Fire_Smoke_13",
+      "zone": null,
+      "position": [
+        140.75,
+        126.22,
+        228.78
+      ]
+    },
+    {
+      "id": "P-009",
+      "name": "火情点 09",
+      "actor": "P_Fire_Smoke_14",
+      "zone": "F-01",
+      "position": [
+        1402.42,
+        -794.48,
+        99.69
+      ]
+    },
+    {
+      "id": "P-010",
+      "name": "火情点 10",
+      "actor": "P_Fire_Smoke_15",
+      "zone": null,
+      "position": [
+        336.51,
+        262.39,
+        218.66
+      ]
+    },
+    {
+      "id": "P-011",
+      "name": "火情点 11",
+      "actor": "P_Fire_Smoke_18",
+      "zone": "F-06",
+      "position": [
+        -392.98,
+        431.77,
+        178.01
+      ]
+    },
+    {
+      "id": "P-012",
+      "name": "火情点 12",
+      "actor": "P_Fire_Smoke_23",
+      "zone": "F-05",
+      "position": [
+        306.72,
+        -191.07,
+        234.64
+      ]
+    },
+    {
+      "id": "P-013",
+      "name": "火情点 13",
+      "actor": "P_Fire_Smoke_29",
+      "zone": "F-05",
+      "position": [
+        194.85,
+        -195.57,
+        259.68
+      ]
+    },
+    {
+      "id": "P-014",
+      "name": "火情点 14",
+      "actor": "P_Fire_Smoke_31",
+      "zone": "F-03",
+      "position": [
+        752.44,
+        472.85,
+        189.24
+      ]
+    },
+    {
+      "id": "P-015",
+      "name": "火情点 15",
+      "actor": "P_Fire_Smoke_34",
+      "zone": "F-01",
+      "position": [
+        1095.4,
+        -759.33,
+        190.99
+      ]
+    },
+    {
+      "id": "P-016",
+      "name": "火情点 16",
+      "actor": "P_Fire_Smoke_35",
+      "zone": "F-03",
+      "position": [
+        487.15,
+        403.32,
+        201.48
+      ]
+    },
+    {
+      "id": "P-017",
+      "name": "火情点 17",
+      "actor": "P_Fire_Smoke_36",
+      "zone": null,
+      "position": [
+        794.57,
+        124.08,
+        199.92
+      ]
+    },
+    {
+      "id": "P-018",
+      "name": "火情点 18",
+      "actor": "P_Fire_Smoke_39",
+      "zone": "F-02",
+      "position": [
+        777.52,
+        -261.22,
+        203.78
+      ]
+    },
+    {
+      "id": "P-019",
+      "name": "火情点 19",
+      "actor": "P_Fire_Smoke_42",
+      "zone": "F-03",
+      "position": [
+        675.38,
+        788.2,
+        392.13
+      ]
+    },
+    {
+      "id": "P-020",
+      "name": "火情点 20",
+      "actor": "P_Fire_Smoke_43",
+      "zone": "F-02",
+      "position": [
+        853.55,
+        -262.07,
+        203.78
+      ]
+    },
+    {
+      "id": "P-021",
+      "name": "火情点 21",
+      "actor": "P_Fire_Smoke_5",
+      "zone": null,
+      "position": [
+        43.35,
+        117.82,
+        237.28
+      ]
+    },
+    {
+      "id": "P-022",
+      "name": "火情点 22",
+      "actor": "P_Fire_Smoke_51",
+      "zone": "F-02",
+      "position": [
+        688.15,
+        62.52,
+        195.18
+      ]
+    },
+    {
+      "id": "P-023",
+      "name": "火情点 23",
+      "actor": "P_Fire_Smoke_54",
+      "zone": "F-03",
+      "position": [
+        849.85,
+        151.72,
+        211.58
+      ]
+    },
+    {
+      "id": "P-024",
+      "name": "火情点 24",
+      "actor": "P_Fire_Smoke_58",
+      "zone": null,
+      "position": [
+        175.75,
+        374.73,
+        209.98
+      ]
+    },
+    {
+      "id": "P-025",
+      "name": "火情点 25",
+      "actor": "P_Fire_Smoke_6",
+      "zone": "F-05",
+      "position": [
+        6.85,
+        -17.78,
+        328.86
+      ]
+    },
+    {
+      "id": "P-026",
+      "name": "火情点 26",
+      "actor": "P_Fire_Smoke_61",
+      "zone": null,
+      "position": [
+        305.65,
+        605.83,
+        224.58
+      ]
+    },
+    {
+      "id": "P-027",
+      "name": "火情点 27",
+      "actor": "P_Fire_Smoke_68",
+      "zone": "F-05",
+      "position": [
+        435.45,
+        -590.58,
+        216.88
+      ]
+    },
+    {
+      "id": "P-028",
+      "name": "火情点 28",
+      "actor": "P_Fire_Smoke_69",
+      "zone": "F-04",
+      "position": [
+        3.09,
+        -707.86,
+        162.51
+      ]
+    },
+    {
+      "id": "P-029",
+      "name": "火情点 29",
+      "actor": "P_Fire_Smoke_7",
+      "zone": "F-05",
+      "position": [
+        214.66,
+        -502.78,
+        212.51
+      ]
+    },
+    {
+      "id": "P-030",
+      "name": "火情点 30",
+      "actor": "P_Fire_Smoke_71",
+      "zone": null,
+      "position": [
+        866.04,
+        -678.12,
+        198.51
+      ]
+    },
+    {
+      "id": "P-031",
+      "name": "火情点 31",
+      "actor": "P_Fire_Smoke_77",
+      "zone": "F-02",
+      "position": [
+        1078.95,
+        -50.17,
+        216.18
+      ]
+    },
+    {
+      "id": "P-032",
+      "name": "火情点 32",
+      "actor": "P_Fire_Smoke_83",
+      "zone": "F-03",
+      "position": [
+        644.97,
+        753.8,
+        187.82
+      ]
+    },
+    {
+      "id": "P-033",
+      "name": "火情点 33",
+      "actor": "P_Fire_Smoke_9",
+      "zone": "F-05",
+      "position": [
+        -177.28,
+        -258.62,
+        157.09
+      ]
+    },
+    {
+      "id": "P-034",
+      "name": "火情点 34",
+      "actor": "P_Fire_Smoke_92",
+      "zone": null,
+      "position": [
+        1135.45,
+        284.02,
+        205.18
+      ]
+    },
+    {
+      "id": "P-035",
+      "name": "火情点 35",
+      "actor": "P_Fire_Smoke_95",
+      "zone": null,
+      "position": [
+        1334.65,
+        710.12,
+        125.68
+      ]
+    },
+    {
+      "id": "P-036",
+      "name": "火情点 36",
+      "actor": "P_Fire_Smoke_98",
+      "zone": null,
+      "position": [
+        -393.09,
+        847.88,
+        166.78
+      ]
+    },
+    {
+      "id": "P-037",
+      "name": "火情点 37",
+      "actor": "P_fire_smoke2_79",
+      "zone": "F-06",
+      "position": [
+        -317.15,
+        -297.67,
+        109.88
+      ]
+    },
+    {
+      "id": "P-038",
+      "name": "火情点 38",
+      "actor": "P_fire_smoke7_99",
+      "zone": "F-06",
+      "position": [
+        -385.42,
+        237.74,
+        208.53
+      ]
+    },
+    {
+      "id": "P-039",
+      "name": "火情点 39",
+      "actor": "P_Fire10_85",
+      "zone": "F-06",
+      "position": [
+        -322.22,
+        -329.61,
+        90.19
+      ]
+    },
+    {
+      "id": "P-040",
+      "name": "火情点 40",
+      "actor": "P_Fire11_88",
+      "zone": null,
+      "position": [
+        -229.58,
+        -407.21,
+        122.39
+      ]
+    },
+    {
+      "id": "P-041",
+      "name": "火情点 41",
+      "actor": "P_Fire12",
+      "zone": "F-06",
+      "position": [
+        -255.56,
+        -367.02,
+        111.76
+      ]
+    },
+    {
+      "id": "P-042",
+      "name": "火情点 42",
+      "actor": "P_Fire13_48",
+      "zone": "F-01",
+      "position": [
+        884.67,
+        -1074.86,
+        129.98
+      ]
+    },
+    {
+      "id": "P-043",
+      "name": "火情点 43",
+      "actor": "P_Fire14_95",
+      "zone": "F-06",
+      "position": [
+        -369.25,
+        236.72,
+        207.78
+      ]
+    },
+    {
+      "id": "P-044",
+      "name": "火情点 44",
+      "actor": "P_Fire15",
+      "zone": "F-06",
+      "position": [
+        -359.92,
+        240.58,
+        215.55
+      ]
+    },
+    {
+      "id": "P-045",
+      "name": "火情点 45",
+      "actor": "P_Fire16_102",
+      "zone": "F-03",
+      "position": [
+        660.95,
+        723.42,
+        206.18
+      ]
+    },
+    {
+      "id": "P-046",
+      "name": "火情点 46",
+      "actor": "P_Fire17",
+      "zone": "F-04",
+      "position": [
+        -3.72,
+        -898.56,
+        148.47
+      ]
+    },
+    {
+      "id": "P-047",
+      "name": "火情点 47",
+      "actor": "P_Fire18",
+      "zone": "F-04",
+      "position": [
+        14.66,
+        -854.79,
+        158.15
+      ]
+    },
+    {
+      "id": "P-048",
+      "name": "火情点 48",
+      "actor": "P_Fire19",
+      "zone": "F-04",
+      "position": [
+        99.35,
+        -778.83,
+        169.18
+      ]
+    },
+    {
+      "id": "P-049",
+      "name": "火情点 49",
+      "actor": "P_Fire20",
+      "zone": "F-04",
+      "position": [
+        27.03,
+        -1201.69,
+        131.4
+      ]
+    },
+    {
+      "id": "P-050",
+      "name": "火情点 50",
+      "actor": "P_Fire22",
+      "zone": "F-04",
+      "position": [
+        -59.23,
+        -1164.01,
+        115.41
+      ]
+    },
+    {
+      "id": "P-051",
+      "name": "火情点 51",
+      "actor": "P_Fire23",
+      "zone": "F-04",
+      "position": [
+        -165.79,
+        -1172.59,
+        64.53
+      ]
+    },
+    {
+      "id": "P-052",
+      "name": "火情点 52",
+      "actor": "P_Fire24",
+      "zone": "F-04",
+      "position": [
+        -149.14,
+        -1363.52,
+        100.2
+      ]
+    },
+    {
+      "id": "P-053",
+      "name": "火情点 53",
+      "actor": "P_Fire25",
+      "zone": "F-04",
+      "position": [
+        65.41,
+        -1375.6,
+        137.23
+      ]
+    },
+    {
+      "id": "P-054",
+      "name": "火情点 54",
+      "actor": "P_Fire26",
+      "zone": "F-01",
+      "position": [
+        855.87,
+        -1019.25,
+        147.35
+      ]
+    },
+    {
+      "id": "P-055",
+      "name": "火情点 55",
+      "actor": "P_Fire27",
+      "zone": "F-04",
+      "position": [
+        525.01,
+        -1297.4,
+        150.72
+      ]
+    },
+    {
+      "id": "P-056",
+      "name": "火情点 56",
+      "actor": "P_Fire28",
+      "zone": "F-04",
+      "position": [
+        610.51,
+        -1297.4,
+        142.42
+      ]
+    },
+    {
+      "id": "P-057",
+      "name": "火情点 57",
+      "actor": "P_Fire29",
+      "zone": null,
+      "position": [
+        637.06,
+        -1026.89,
+        113.27
+      ]
+    },
+    {
+      "id": "P-058",
+      "name": "火情点 58",
+      "actor": "P_Fire30",
+      "zone": "F-01",
+      "position": [
+        1003.07,
+        -1019.25,
+        136.05
+      ]
+    },
+    {
+      "id": "P-059",
+      "name": "火情点 59",
+      "actor": "P_Fire31",
+      "zone": "F-06",
+      "position": [
+        -511.49,
+        -804.6,
+        38.64
+      ]
+    },
+    {
+      "id": "P-060",
+      "name": "火情点 60",
+      "actor": "P_Fire32",
+      "zone": "F-06",
+      "position": [
+        -535.93,
+        -771.01,
+        49.63
+      ]
+    },
+    {
+      "id": "P-061",
+      "name": "火情点 61",
+      "actor": "P_Fire33",
+      "zone": "F-06",
+      "position": [
+        -518.7,
+        -610.32,
+        116.82
+      ]
+    },
+    {
+      "id": "P-062",
+      "name": "火情点 62",
+      "actor": "P_Fire34",
+      "zone": "F-06",
+      "position": [
+        -511.49,
+        -804.6,
+        38.64
+      ]
+    },
+    {
+      "id": "P-063",
+      "name": "火情点 63",
+      "actor": "P_Fire35",
+      "zone": "F-06",
+      "position": [
+        -483.79,
+        -840.78,
+        0.84
+      ]
+    },
+    {
+      "id": "P-064",
+      "name": "火情点 64",
+      "actor": "P_Fire36",
+      "zone": "F-06",
+      "position": [
+        -600.81,
+        -588.71,
+        102.98
+      ]
+    },
+    {
+      "id": "P-065",
+      "name": "火情点 65",
+      "actor": "P_Fire37",
+      "zone": null,
+      "position": [
+        -322.79,
+        -949.48,
+        12.64
+      ]
+    },
+    {
+      "id": "P-066",
+      "name": "火情点 66",
+      "actor": "P_Fire7_22",
+      "zone": "F-05",
+      "position": [
+        287.78,
+        50.22,
+        232.63
+      ]
+    },
+    {
+      "id": "P-067",
+      "name": "火情点 67",
+      "actor": "P_Fire7_23",
+      "zone": "F-03",
+      "position": [
+        965.35,
+        943.32,
+        145.38
+      ]
+    },
+    {
+      "id": "P-068",
+      "name": "火情点 68",
+      "actor": "P_Fire8_38",
+      "zone": "F-03",
+      "position": [
+        493.95,
+        171.62,
+        198.78
+      ]
+    },
+    {
+      "id": "P-069",
+      "name": "火情点 69",
+      "actor": "P_Fire9_41",
+      "zone": "F-03",
+      "position": [
+        445.25,
+        630.52,
+        183.68
+      ]
+    },
+    {
+      "id": "P-070",
+      "name": "火情点 70",
+      "actor": "P_Smoke10_131",
+      "zone": "F-05",
+      "position": [
+        402.45,
+        -496.07,
+        240.58
+      ]
+    },
+    {
+      "id": "P-071",
+      "name": "火情点 71",
+      "actor": "P_Smoke12_111",
+      "zone": "F-03",
+      "position": [
+        538.76,
+        835.23,
+        117.52
+      ]
+    },
+    {
+      "id": "P-072",
+      "name": "火情点 72",
+      "actor": "P_Smoke6_128",
+      "zone": "F-05",
+      "position": [
+        435.45,
+        -590.58,
+        139.28
+      ]
+    },
+    {
+      "id": "P-073",
+      "name": "火情点 73",
+      "actor": "P_Smoke7_16",
+      "zone": "F-06",
+      "position": [
+        -482.95,
+        -33.67,
+        159.68
+      ]
+    },
+    {
+      "id": "P-074",
+      "name": "火情点 74",
+      "actor": "P_Smoke9",
+      "zone": "F-04",
+      "position": [
+        35.76,
+        -993.57,
+        167.67
+      ]
+    },
+    {
+      "id": "P-075",
+      "name": "火情点 75",
+      "actor": "P_Fire21",
+      "zone": null,
+      "position": [
+        -5132.356,
+        67.59,
+        1848.024
+      ]
+    },
+    {
+      "id": "P-076",
+      "name": "火情点 76",
+      "actor": "P_Fire_Smoke_86",
+      "zone": null,
+      "position": [
+        -2695.711,
+        -1568.753,
+        2364.815
+      ]
+    }
+  ],
+  "verification": {
+    "actor": "P_Fire_Smoke_6",
+    "position": [
+      6.84751,
+      -17.78348,
+      328.86224
+    ]
+  }
+}

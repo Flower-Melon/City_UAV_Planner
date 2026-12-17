@@ -1,106 +1,12 @@
-# 城市无人机巡查平台
+# 无人机巡查平台
 
-本项目基于 AirSim 城市场景，提供无人机任务规划。
+城市和森林场景各自包含地图、模型、任务规划代码和网页服务。以下命令均从仓库根目录执行。
 
-## 文件结构
+| 场景 | 启动命令 | 默认地址 | 本地配置 |
+| --- | --- | --- | --- |
+| [城市](City/README.md) | `node City/Web/serve.cjs` | [城市操作台](http://127.0.0.1:8765/web/index.html) | `City/LLM/.env` |
+| [森林](Forest/README.md) | `node Forest/server/index.cjs` | [森林工作台](http://127.0.0.1:8775/index.html) | `Forest/.env` |
 
-```text
-├─ .gitignore
-├─ README.md
-├─ requirements.txt
-├─ Map/
-│  ├─ roads/                  车道、巡查道路与分层飞行路网
-│  ├─ objects/                建筑、任务点与探头布设
-│  └─ zones/                  功能区与模型目录
-├─ UAV/
-│  ├─ API/                    无人机飞行、巡查与复位接口
-│  ├─ runtime/                AirSim 通信、状态读取与飞行执行
-│  └─ utils/                  路径与速度规划
-├─ Scene/
-│  ├─ __init__.py             仿真场景接口导出
-│  ├─ vehicle/                异常车辆生成与行为控制
-│  ├─ armed_person/           持刀人员生成
-│  ├─ patient/                病人生成
-│  └─ probe/                  交通探头过车记录查询
-├─ LLM/
-│  ├─ __init__.py             Python 包入口
-│  ├─ .env                    本地模型配置
-│  ├─ planner.py              自然语言任务规划
-│  ├─ vision.py               图片分析
-│  ├─ prompts/                规划与视觉提示词
-│  └─ utils/                  模型连接与地图查询
-├─ Web/
-│  ├─ index.html              网页入口
-│  ├─ serve.cjs               网页服务入口
-│  ├─ js/                     浏览器脚本
-│  ├─ css/                    页面样式
-│  ├─ server/                 网页后端
-│  ├─ utils/                  Python 与仿真桥接工具
-│  └─ assets/                 地图底图等静态素材
-└─ output/                    输出文件夹
-```
+首次运行时，按所选场景的说明配置 AirSim，并在对应的 Python 环境中安装 `City/requirements.txt` 或 `Forest/requirements.txt` 中的依赖。
 
-## 0 项目统一管理注意事项
-
-1. 一定注意，开发一个功能时不能直接在根目录下进行，至少要单独新建一个子文件夹开发
-2. `git`提交时，统一的格式是`git commit -m "xxxx年x月x日：开发了什么功能"`
-3. 开发新功能时，先`git fetch`查看有无新的提交再进行代码的改动，如果有则`git pull`
-4. 一定要注意功能的解耦，严禁一个文件近千行来完成一个完备的流程，必须进行功能的拆分
-5. 此说明文档的内容严禁使用`AI`覆写，最好可以手写
-
-## 1 可视化`Web`
-
-网页服务需要 Node.js。执行无人机任务前，先启动 AirSim 仿真，并在 `LLM/.env` 中填写模型配置。
-
-在项目根目录安装统一的 Python 依赖，首次配置可运行：
-
-```powershell
-python -m pip install -r requirements.txt
-```
-
-在项目根目录运行：
-
-```powershell
-node Web/serve.cjs
-```
-
-具体文件分工见[Web/README.md](Web/README.md)。
-
-## 2 无人机功能函数库`UAV`
-
-接口参数与调用示例见[UAV/README.md](UAV/README.md)。
-
-## 3 地图数据`Map`
-
-地图数据按以下路径保存：
-
-```text
-roads/road_network.json        原始车道级道路拓扑及通行规则
-roads/uav_road_network.json    完整街区道路巡查使用的二维路网
-roads/uav_flight_network.json  支持绕楼、穿楼间通道和跨楼的分层飞行路网
-zones/functional_zones.json    城市功能区与设施边界
-zones/zone_catalog.json        供模型读取的区域目录
-objects/buildings.json        建筑轮廓与高度
-objects/task_points.json      任务点与道路接入信息
-objects/traffic_probes.json   交通探头位置与朝向
-```
-
-`zones/zone_catalog.json` 是供模型读取的静态目录，由同目录下的脚本生成：
-
-```powershell
-python Map/zones/generate_catalog.py
-```
-
-具体细节见[Map/README.md](Map/README.md)。
-
-## 4 大模型`LLM`
-
-`planner.py` 将自然语言任务转换为区域搜索指令，`vision.py` 分析本地巡查图片。`utils/` 提供模型连接和地图查询，`prompts/` 保存提示词，模型配置位于 `LLM/.env`。
-
-具体细节参见[LLM/README.md](LLM/README.md)。
-
-## 5 仿真场景`Scene`
-
-提供异常行为的生成和操控，以及交通探头信息获取接口。
-
-具体情况见[Scene/README.md](Scene/README.md)。
+两份场景说明中的“项目根目录”分别指 `City/` 和 `Forest/`。运行记录保存在各自的 `output/` 目录中，本地配置和运行记录均由 Git 忽略。

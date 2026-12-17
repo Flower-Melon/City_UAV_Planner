@@ -1,0 +1,26 @@
+{
+  "scene": "/Game/Procedural_Ecosystem/Maps/Overview",
+  "frame": "airsim_global_ned_m",
+  "bounds": [
+    -1135.0,
+    -1835.0,
+    2165.0,
+    1465.0
+  ],
+  "step_m": 15.0,
+  "nx": 221,
+  "ny": 221,
+  "dtype": "float32le",
+  "file": "forest-dem.bin",
+  "valid_samples": 40401,
+  "total_samples": 48841,
+  "z_range_m": [
+    -52.995,
+    265.137
+  ],
+  "reference_z_offset_median_m": -9.38,
+  "reference_z_offset_range_m": [
+    -75.29,
+    199.79
+  ]
+}
