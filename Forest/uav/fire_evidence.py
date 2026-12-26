@@ -235,13 +235,19 @@ def detect_evidence(model,image,device='cpu',imgsz=1280):
         count = int(crop_seed.sum())
         crop_hot = hot_core[int(y0 * h):max(int(y0 * h) + 1, math.ceil(y1 * h)), int(x0 * w):max(int(x0 * w) + 1, math.ceil(x1 * w))]
         hot_count = int(crop_hot.sum())
-        if (count >= 2 or hot_count >= 3) and d['confidence'] >= .30:
+        crop_support = support[int(y0 * h):max(int(y0 * h) + 1, math.ceil(y1 * h)), int(x0 * w):max(int(x0 * w) + 1, math.ceil(x1 * w))]
+        warm_count = int(crop_support.sum())
+        # 12-21: a real (even dim) flame is an emissive blob, so hot-core pixels make up a large share of
+        # its warm pixels (rendered fires ~60%). Sunlit yellow crowns are large warm areas with only a few
+        # specular hot pixels (0.85% on the 12-21 PIE false positive), so require at least 5%.
+        if (count >= 2 or hot_count >= 3) and d['confidence'] >= .30 and hot_count >= .05 * warm_count:
             if not any(_overlap(d['bbox'], f['bbox']) > .15 or
                        math.hypot((d['point'][0] - f['point'][0]) * w / h, d['point'][1] - f['point'][1]) < .035 for f in fire):
                 fire.append(dict(d, source='yolo+weak_radiometry', bright_pixels=count, support_pixels=int(crop_seed.size),
                                  evidence_strength=.55, review_required=True, evidence_passes=[d['pass']]))
         else:
-            rejected.append(dict(d, rejection_reason='insufficient_joint_flame_evidence', bright_pixels=count, hot_pixels=hot_count))
+            rejected.append(dict(d, rejection_reason='insufficient_joint_flame_evidence', bright_pixels=count, hot_pixels=hot_count,
+                                 warm_pixels=warm_count))
     fire = sorted(fire, key=lambda f: (f['point'][1], f['point'][0]))
     for i, f in enumerate(fire):
         f['id'] = f'F{i+1:02d}'

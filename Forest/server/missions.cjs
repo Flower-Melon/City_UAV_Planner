@@ -52,7 +52,12 @@ const triggerLabels = {
 const isFireTarget = (kind) => kind === 'fire' || kind === 'smoke';
 const STRATEGIC_EVENTS = new Set(['incident_confirmed', 'vehicle_recalled']);
 const RESOLVED_STATUSES = new Set(['复查通过', '已扑灭']);
-const EXTINGUISH_HOVER_SECONDS = 5;
+// 第 6 步（12-20）：灭火弹动画（UE 插件 ForestUAV forestuav.fx）。到火点后降到离地 40 m 投放，落地即记"已扑灭"，
+// 火焰与余烟约 24 s 散尽（网页显示"熄灭中"）；补弹在停机位上方 1 m 悬停，弹逐枚飞到机腹后再落地。
+const DROP_AGL_M = 40;
+const FIRE_FADE_MS = 24000;
+const RESUPPLY_FIRST_BALL_MS = 1200;
+const RESUPPLY_PER_BALL_MS = 1550;
 
 module.exports = class Missions {
   constructor(root, sim, fires, observer = new Observer(), ask = llm.ask, summarize = null) {
@@ -269,9 +274,21 @@ module.exports = class Missions {
       }
     }
   }
+  // 12-21：同一处火会在多张画面里被重复框到，事件按对应的火点编号去重，分"已知/新增"报，避免大模型把检出次数当成新火点。
+  describeDetections(detections) {
+    const list = detections || [];
+    if (!list.length) return '未发现异常';
+    const tagged = list.filter((d) => isFireTarget(d?.kind) && d.incident_id);
+    if (!tagged.length) return '未发现区域内火情';
+    const ids = [...new Set(tagged.map((d) => d.incident_id))];
+    const fresh = [...new Set(tagged.filter((d) => d.new_incident).map((d) => d.incident_id))];
+    const known = ids.filter((id) => !fresh.includes(id));
+    const fmt = (arr) => (arr.length ? `（${arr.join('、')}）` : '');
+    return `复核已知火点 ${known.length} 处${fmt(known)}，新增 ${fresh.length} 处${fmt(fresh)}`;
+  }
   logSectorFrameResult(m, t, frame, detections) {
     if (!t.sector || !['review_zone', 'search'].includes(t.kind)) {
-      this.log(m, `${t.vehicle} ${names[t.kind]} · 检出 ${detections.length} 处`, {
+      this.log(m, `${t.vehicle} ${names[t.kind]} · ${this.describeDetections(detections)}`, {
         task: t.id,
         frame,
         coverage: m.coverage,
@@ -286,15 +303,7 @@ module.exports = class Missions {
     const completed = sectorTasks.filter(isObserved);
     const vehicles = [...new Set(completed.map((x) => x.vehicle).filter(Boolean))];
     const allDetections = completed.flatMap((x) => x.detections || []);
-    const fireCount = allDetections.filter((d) => d.kind === 'fire').length;
-    const smokeCount = allDetections.filter((d) => d.kind === 'smoke').length;
-    const detParts = [];
-    if (fireCount) detParts.push(`明火 ${fireCount} 处`);
-    if (smokeCount) detParts.push(`烟雾 ${smokeCount} 处`);
-    const resultText =
-      allDetections.length === 0
-        ? '未发现异常'
-        : `检出 ${detParts.length ? detParts.join('、') : `${allDetections.length} 处`}`;
+    const resultText = this.describeDetections(allDetections);
 
     const zone = (m.zones || []).find((z) => z.id === t.sector);
     const secMeta = (m.sectors || []).find((s) => s.id === t.sector);
@@ -431,7 +440,7 @@ module.exports = class Missions {
       const scene = await this.fires.state(this.sim);
       if (m.status !== 'starting') return m;
       this.truth = scene.items;
-      await this.sim.request('begin', { mission: m.id });
+      await this.sim.request('begin', { mission: m.id, payloads: this.fxPayloads(m) }, 15000);
       if (m.status !== 'starting') return m;
       m.status = 'running';
       this.log(m, '开始巡查 · ' + m.scouts.join(' / '));
@@ -545,7 +554,7 @@ module.exports = class Missions {
       const scene = await this.fires.state(this.sim);
       if (m.status !== 'starting') return m;
       this.truth = scene.items;
-      await this.sim.request('begin', { mission: m.id });
+      await this.sim.request('begin', { mission: m.id, payloads: this.fxPayloads(m) }, 15000);
       if (m.status !== 'starting') return m;
       m.status = 'running';
       this.save(m);
@@ -604,10 +613,26 @@ module.exports = class Missions {
       const frame = ['overview', 'search', 'review_zone'].includes(kind) ? t.id : null;
       const from = this.sim.state.drones.find((d) => d.name === vehicle)?.position_m;
       if (!from) throw Error('无法读取当前位置');
-      const { z, transit, ground } = flightLevels(from, position, vehicle, kind, t.altitude);
+      const levels = flightLevels(from, position, vehicle, kind, t.altitude);
+      const { transit, ground } = levels;
+      // 灭火：直接飞到火点上方离地 40 m（航段先在巡航高度平飞再垂直下降），投完爬回原巡航高度。
+      const z = kind === 'respond' ? ground - DROP_AGL_M : levels.z;
       const isBaseDock = kind === 'home' || kind === 'resupply';
       t.flight = { z, transit, ground, speed: m.profiles[vehicle] };
-      const result = await this.sim.request(
+      if (kind === 'respond' && (m.fleet?.[vehicle]?.remaining_payload ?? 0) <= 0) {
+        // 兜底：机上已无弹时不起飞投空弹，火情退回"已确认"交给补弹流程（正常派单不会走到这里）。
+        const inc = m.incidents.find((i) => i.id === t.incident);
+        if (inc && inc.status === '处置中') {
+          inc.status = '已确认';
+          inc.attempts = Math.max(0, (inc.attempts || 1) - 1);
+        }
+        this.log(m, `${vehicle} 机上已无灭火弹，取消前往 ${t.incident}，火情等待补弹后处置`, { task: t.id, incident: t.incident });
+        t.status = 'done';
+        this.ensureResupplyForPendingFires(m, vehicle, t);
+        return;
+      }
+      const skipLeg = kind === 'resupply' && this.isAtHome(m, vehicle) && this.sim.state.drones.find((d) => d.name === vehicle)?.airborne === false;
+      const result = skipLeg ? {} : await this.sim.request(
         'leg',
         {
           mission: m.id,
@@ -618,8 +643,8 @@ module.exports = class Missions {
           transit_z: transit,
           frame,
           ...(frame ? { recon_dir: reconDir(this.outputDir, m.id) } : {}),
-          ...(kind === 'respond' ? { hover_seconds: EXTINGUISH_HOVER_SECONDS } : {}),
           ...(isBaseDock ? { land: true } : {}),
+          ...(kind === 'resupply' ? { load_hover_m: 1.0 } : {}),
         },
         3600000,
       );
@@ -644,17 +669,15 @@ module.exports = class Missions {
         }
       } else if (kind === 'respond') {
         const inc = m.incidents.find((i) => i.id === t.incident);
-        await this.fires.resolveEffect(position, this.sim);
+        // 余弹减一、"熄灭中"按脱钩/落地时刻在 dropExtinguisher 里同步，这里只记结果。
+        await this.dropExtinguisher(m, t, levels.z, live, inc);
         if (!live()) return;
-        if (m.fleet?.[vehicle]) {
-          m.fleet[vehicle].remaining_payload = Math.max(0, m.fleet[vehicle].remaining_payload - 1);
-        }
         inc.status = '已扑灭';
         inc.misses = 0;
         inc.reviews = 0;
         const left = m.fleet?.[vehicle]?.remaining_payload ?? 0;
         const max = m.fleet?.[vehicle]?.max_payload ?? 0;
-        const extEv = this.log(m, `${vehicle} 已完成灭火投放（余弹 ${left}/${max}），火点已扑灭 · ${inc.id}`, {
+        const extEv = this.log(m, `${vehicle} 投放灭火弹 · ${inc.id}（余弹 ${left}/${max}），火点已扑灭，火焰熄灭中`, {
           task: t.id,
           incident: inc.id,
           snapshot: structuredClone(inc),
@@ -666,6 +689,8 @@ module.exports = class Missions {
         }
         this.scheduleExtinguisherReturnIfIdle(m, vehicle, t);
       } else if (kind === 'resupply') {
+        await this.loadAtPad(m, t, live);
+        if (!live()) return;
         this.dispatchAfterResupply(m, vehicle);
       } else {
         this.log(m, vehicle + ' 已返回并降落至基站停机位', { task: t.id });
@@ -675,8 +700,10 @@ module.exports = class Missions {
           !m.recalled.includes(vehicle)
         ) {
           const max = m.fleet[vehicle].max_payload || 0;
-          if ((m.fleet[vehicle].remaining_payload ?? max) <= 0 && max > 0 && this.pendingConfirmedFires(m).length > 0) {
-            this.dispatchAfterResupply(m, vehicle);
+          if ((m.fleet[vehicle].remaining_payload ?? max) <= 0 && max > 0 && this.pendingConfirmedFires(m).length > 0 &&
+            !m.tasks.some((x) => x.vehicle === vehicle && x.kind === 'resupply' && ['queued', 'running'].includes(x.status))) {
+            // 已在停机位：起飞到 1 m 播补给动画再落地，不再落地瞬间回满（12-20）。
+            this.enqueue(m, 'resupply', vehicle, m.home[vehicle]);
           }
         }
       }
@@ -1099,6 +1126,7 @@ module.exports = class Missions {
       model: m.source === 'llm' ? m.llm.model || null : null,
       latency_ms: latencyMs,
       error: allocError,
+      note: allocPlan.note || '',
       input_summary: inputSummary,
     };
     m.allocations.push(allocRecord);
@@ -1185,7 +1213,7 @@ module.exports = class Missions {
         : allocSource === 'rule_fallback'
           ? `[高空风险分区任务分配 · 规则回退] 模型未返回（${allocError}），已回退规则：${allocPlan.summary}`
           : `[高空风险分区任务分配] ${allocPlan.summary}`;
-    const allocEv = this.log(m, allocLogText, { allocation: 'A1' });
+    const allocEv = this.log(m, allocPlan.note ? `${allocLogText}（余弹校正：${allocPlan.note}）` : allocLogText, { allocation: 'A1' });
     this.markBriefingTrigger(m, allocEv, { immediate: true });
   }
   assign(m, inc, kind, vehicle) {
@@ -1245,9 +1273,10 @@ module.exports = class Missions {
           return distTo(a.position, targetPos) - distTo(b.position, targetPos);
         })[0];
 
+    // 只挑可派弹数 > 0 的机（已预定的弹不算空闲，12-20）；排序同原来：任务量、距离，最后可派弹多的优先。
     const pickExtinguisher = (targetPos) =>
       activeFleet
-        .filter((d) => d.can_extinguish && d.remaining_payload > 0)
+        .filter((d) => d.can_extinguish && this.freePayload(m, d.id) > 0)
         .sort((a, b) => {
           const la = taskLoad(a.id);
           const lb = taskLoad(b.id);
@@ -1255,7 +1284,7 @@ module.exports = class Missions {
           const da = distTo(a.position, targetPos);
           const db = distTo(b.position, targetPos);
           if (Math.abs(da - db) > 1e-3) return da - db;
-          return b.remaining_payload - a.remaining_payload;
+          return this.freePayload(m, b.id) - this.freePayload(m, a.id);
         })[0];
 
     const actions = [];
@@ -1283,7 +1312,7 @@ module.exports = class Missions {
           action: 'respond',
           incident_id: inc.id,
           vehicle: ext.id,
-          reason: `指派余弹 ${ext.remaining_payload} 枚且就近的 ${ext.id} 前往灭火`,
+          reason: `指派可派弹 ${this.freePayload(m, ext.id)} 枚（余弹 ${ext.remaining_payload}）且就近的 ${ext.id} 前往灭火`,
         });
         if (ext.queued_search_count > 0) {
           const scout = activeFleet.find((d) => d.id !== ext.id && d.role_type === 'scout')
@@ -1303,6 +1332,16 @@ module.exports = class Missions {
     }
 
     return { source: 'rule', summary, actions };
+  }
+  // 可派弹数 = 机上余弹 − 已派给它、排队中/执行中的灭火任务（12-20）。每次现算不存字段：
+  // remaining_payload 仍只在弹真正投出时减一，任务被取消/中止后自动不再占弹，重规划不用回补。
+  freePayload(m, id, exceptTask = null) {
+    const d = m.fleet?.[id];
+    if (!d?.can_extinguish) return 0;
+    const pending = m.tasks.filter(
+      (x) => x !== exceptTask && x.vehicle === id && x.kind === 'respond' && ['queued', 'running'].includes(x.status),
+    ).length;
+    return Math.max(0, (d.remaining_payload ?? d.max_payload ?? 0) - pending);
   }
   pendingConfirmedFires(m) {
     const zoneRiskMap = new Map((m.zones || []).map((z) => [z.id, z.risk_level]));
@@ -1368,6 +1407,95 @@ module.exports = class Missions {
     });
     this.markBriefingTrigger(m, ev);
     return record;
+  }
+  fxPayloads(m) {
+    // 开局按机队余弹给 UE 挂弹（只显示一枚，余弹为 0 不显示）。
+    const out = {};
+    for (const [id, d] of Object.entries(m.fleet || {})) out[id] = d.can_extinguish ? Math.max(0, d.remaining_payload ?? d.max_payload ?? 0) : 0;
+    return out;
+  }
+  async dropExtinguisher(m, t, climbZ, live, inc) {
+    const fire = await this.fires.claimNearest(t.position, this.sim);
+    const target = fire ? fire.position.slice(0, 2) : t.position.slice(0, 2);
+    const ground = fire?.position?.[2] ?? t.flight.ground;
+    const speed = Math.min(15, Math.max(3, Number(m.profiles[t.vehicle]) || 8));
+    const pos = this.sim.state.drones.find((d) => d.name === t.vehicle)?.position_m || [...target, ground - DROP_AGL_M];
+    // 与桥接 drop_run 同一时间线估算：平移/下降到投放点 → 悬停 1.5 s 脱钩 → 自由落体落地。
+    const releaseMs = (Math.hypot(pos[0] - target[0], pos[1] - target[1], pos[2] - (ground - DROP_AGL_M)) / speed) * 1000 + 1500;
+    const impactMs = releaseMs + Math.sqrt((2 * DROP_AGL_M) / 9.8) * 1000;
+    let released = false,
+      landed = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      const profile = m.fleet?.[t.vehicle];
+      if (profile) profile.remaining_payload = Math.max(0, (profile.remaining_payload ?? 0) - 1);
+      m.version++;
+    };
+    const impact = () => {
+      if (landed) return;
+      landed = true;
+      if (inc) this.startFireFade(m, inc);
+      m.version++;
+    };
+    const timers = [setTimeout(() => live() && release(), releaseMs), setTimeout(() => live() && impact(), impactMs)];
+    t.stage = 'drop';
+    m.version++;
+    try {
+      await this.sim.request(
+        'drop',
+        { mission: m.id, vehicle: t.vehicle, target, ground, agl: DROP_AGL_M, climb_z: climbZ, actor: fire?.actor ?? null, speed: m.profiles[t.vehicle] },
+        180000,
+      );
+      release();
+      impact();
+    } catch (e) {
+      this.fires.forgetSync();
+      throw e;
+    } finally {
+      timers.forEach(clearTimeout);
+      t.stage = null;
+      if (live()) m.version++;
+    }
+  }
+  startFireFade(m, inc) {
+    if (inc.extinguishing) return;
+    inc.extinguishing = true;
+    inc.extinguish_started = now();
+    setTimeout(() => {
+      inc.extinguishing = false;
+      if (this.current !== m) return;
+      this.log(m, `${inc.id} 火焰熄灭（用时 ${Math.round(FIRE_FADE_MS / 1000)} s，余烟散尽）`, { incident: inc.id });
+      m.version++;
+      this.save(m);
+    }, FIRE_FADE_MS).unref?.();
+  }
+  async loadAtPad(m, t, live) {
+    const profile = m.fleet?.[t.vehicle];
+    const max = profile?.max_payload || 2;
+    const before = Math.max(0, profile?.remaining_payload ?? 0);
+    const count = Math.max(0, max - before);
+    t.stage = 'resupply';
+    t.load = { count, loaded: 0, total: max, before };
+    m.version++;
+    const timers = [];
+    for (let k = 0; k < count; k++) {
+      timers.push(
+        setTimeout(() => {
+          if (!live() || t.stage !== 'resupply') return;
+          t.load.loaded = k + 1;
+          if (profile) profile.remaining_payload = Math.min(max, before + k + 1);
+          m.version++;
+        }, RESUPPLY_FIRST_BALL_MS + k * RESUPPLY_PER_BALL_MS),
+      );
+    }
+    try {
+      await this.sim.request('load', { mission: m.id, vehicle: t.vehicle, count, hover_m: 1.0 }, 120000);
+    } finally {
+      timers.forEach(clearTimeout);
+      t.stage = null;
+      if (live()) m.version++;
+    }
   }
   isAtHome(m, vehicle) {
     const doneTasks = (m.tasks || [])
@@ -1457,7 +1585,7 @@ module.exports = class Missions {
     const max = profile.max_payload || 2;
     profile.remaining_payload = max;
     profile.resupply_count = (profile.resupply_count || 0) + 1;
-    this.log(m, `${vehicle} 已返回基站完成灭火弹补给（余弹 ${max}/${max}）`);
+    this.log(m, `${vehicle} 基站补弹 ${max}/${max}（已返回基站完成灭火弹补给）`);
 
     if (!m.response || m.recalled.includes(vehicle) || !['running', 'paused'].includes(m.status)) {
       return 0;
@@ -1533,7 +1661,7 @@ module.exports = class Missions {
         const hasReadyExtinguisher =
           trigger?.event === 'incident_confirmed' &&
           m.response &&
-          ctx.fleet.some((d) => !d.recalled && d.can_extinguish && d.remaining_payload > 0);
+          ctx.fleet.some((d) => !d.recalled && d.can_extinguish && this.freePayload(m, d.id) > 0);
         const mustAct = trigger?.event === 'vehicle_recalled' || hasReadyExtinguisher;
         const hasEffectiveAction =
           trigger?.event === 'vehicle_recalled'
@@ -1621,7 +1749,11 @@ module.exports = class Missions {
     for (const act of actions) {
       if (act.action === 'respond') {
         const inc = m.incidents.find((i) => i.id === act.incident_id);
-        const payload = m.fleet?.[act.vehicle]?.remaining_payload ?? 1;
+        const payload = this.freePayload(m, act.vehicle);
+        if (inc && m.response && inc.status !== '处置中' && inc.attempts < 2 && payload <= 0) {
+          this.log(m, `${inc.id} 暂无可派灭火弹（${act.vehicle} 的弹已全部派出），等待返航补弹后处置`, { incident: inc.id });
+          continue;
+        }
         if (!inc || !m.response || inc.status === '处置中' || inc.attempts >= 2 || payload <= 0) continue;
         if (m.recalled.includes(act.vehicle)) continue;
         inc.attempts++;

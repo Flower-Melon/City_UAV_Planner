@@ -128,9 +128,9 @@ markerCanvas.setAttribute('aria-hidden', 'true'); canvas.after(markerCanvas);
 const markerContext = markerCanvas.getContext('2d');
 const droneDelay = 240, targetDelay = 340;
 const droneTrailMs = 10_000, droneTrailFadeMs = 680, droneLocateMs = 2200;
-const abnormalColors = {vehicle: '#df542f', armed_person: '#914ac5', patient: '#138b80'};
-const patrolRoadColors = {queued: '#a2b5ca', assigned: '#91c1ff', in_progress: '#ffd477',
-  covered: '#55e3b6', needs_retry: '#ff927b', uncertain: '#ddbbff'};
+const abnormalColors = {vehicle: '#df542f', armed_person: '#b27be0', patient: '#2fb3a5'};
+const patrolRoadColors = {queued: '#96a8b6', assigned: '#a8d1ff', in_progress: '#6cb6ff',
+  covered: '#5edbc0', needs_retry: '#f2b45a', uncertain: '#f2b45a'};
 const worldSize = 4000;
 const schoolOverview = {zoneId: 'F-SCHOOL-1', bounds: [-260, -850, 3120, 470]};
 const visuals = new CityMapVisuals();
@@ -282,7 +282,7 @@ function drawBase() {
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(ratio * scale, 0, 0, ratio * scale, ratio * ox, ratio * oy);
   if ($('layer-base').checked && background?.complete && background.naturalWidth) {
-    ctx.filter = 'brightness(.63) saturate(.55)';
+    ctx.filter = 'brightness(.52) saturate(.5)';
     ctx.drawImage(background, -1000, -3000, worldSize, worldSize);
     ctx.filter = 'none';
   }
@@ -315,13 +315,13 @@ function drawBase() {
   ctx.lineWidth = 2 / scale;
   for (const id of previewZones.length ? previewZones : missionZones) {
     for (const part of groups.get(id) || []) {
-      ctx.fillStyle = '#6de1bc20'; ctx.strokeStyle = '#6de1bca6';
+      ctx.fillStyle = '#e6eef312'; ctx.strokeStyle = '#e6eef380';
       ctx.fill(part.path, 'evenodd'); ctx.stroke(part.path);
     }
   }
   drawUavBase();
   if (state.selected) {
-    ctx.strokeStyle = '#83f7d2'; ctx.lineWidth = 3 / scale;
+    ctx.strokeStyle = '#e6eef3'; ctx.lineWidth = 3 / scale;
     if (state.selected.geometry.type === 'Point') {
       const layer = pointLayer(state.selected);
       if (layer && !$(layer).checked) return;
@@ -401,20 +401,57 @@ function drawDrones(context, now) {
     const labelX = x + 14 / scale, labelY = y + (index * 18 - 10) / scale;
     context.beginPath(); context.moveTo(x, y); context.lineTo(labelX, labelY); context.strokeStyle = drone.color; context.lineWidth = 1 / scale; context.stroke();
     context.font = `600 ${14 / scale}px "Microsoft YaHei", sans-serif`; context.textAlign = 'left';
-    context.strokeStyle = '#fff'; context.lineWidth = 4 / scale; context.lineJoin = 'round'; context.strokeText(drone.name, labelX, labelY);
+    context.strokeStyle = '#0b1218'; context.lineWidth = 4 / scale; context.lineJoin = 'round'; context.strokeText(drone.name, labelX, labelY);
     context.fillStyle = drone.color; context.fillText(drone.name, labelX, labelY);
   });
 }
+// 探头扇形从“示意”连续过渡到“真实范围”：比例尺在 probeBlend[0]～probeBlend[1] 像素/米之间（按对数平滑插值），
+// 外沿半径、盲区、透明度都渐变；低于下限是随缩放缓慢变化的示意小扇形，高于上限完全等于 UE 真实扇区。
+const probeBlend = [0.8, 2.5];
+// 12-17 用户要求先试“完全按真实范围、跟地图同比例缩放”；改回 false 即恢复上面的连续过渡。
+const probePureReal = true;
 function drawProbes() {
   const {scale, ox, oy, width, height} = state;
+  const linear = Math.min(1, Math.max(0, Math.log(scale / probeBlend[0]) / Math.log(probeBlend[1] / probeBlend[0])));
+  const t = probePureReal ? 1 : linear * linear * (3 - 2 * linear);
+  const symbolic = Math.max(3, Math.min(48, 7 * scale ** .75));
+  const dot = Math.max(1.4, Math.min(3, symbolic * .24));
+  const alpha = Math.round(0x80 + (0x24 - 0x80) * t).toString(16).padStart(2, '0');
+  const edge = Math.round(0xff + (0x8c - 0xff) * t).toString(16).padStart(2, '0');
+  // 选中某个探头时，按 UE 实际参数画出它的感知扇区（离探头 near～far 米、左右各 half_fov 度，默认 5～40 m、±20°）。
+  const chosen = state.selected?.properties?.object_type === 'traffic_probe' ? state.selected : null;
+  if (chosen) {
+    const p = chosen.properties, [x, y] = chosen.geometry.coordinates;
+    const near = p.near_m ?? 5, far = p.far_m ?? 40, half = (p.half_fov_deg ?? 20) * Math.PI / 180;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(p.yaw_deg * Math.PI / 180);
+    ctx.beginPath(); ctx.arc(0, 0, far, -half, half); ctx.arc(0, 0, near, half, -half, true); ctx.closePath();
+    ctx.fillStyle = '#7ad2df26'; ctx.fill();
+    ctx.setLineDash([6 / scale, 4 / scale]); ctx.strokeStyle = '#7ad2dfcc'; ctx.lineWidth = 1.5 / scale; ctx.stroke(); ctx.setLineDash([]);
+    ctx.rotate(-p.yaw_deg * Math.PI / 180);
+    const tip = [Math.cos(p.yaw_deg * Math.PI / 180) * (far + 3), Math.sin(p.yaw_deg * Math.PI / 180) * (far + 3)];
+    ctx.font = `600 ${12 / scale}px "Microsoft YaHei", sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    const label = `感知 ${near}–${far} m · ±${p.half_fov_deg ?? 20}°`;
+    ctx.strokeStyle = '#0b1218'; ctx.lineWidth = 4 / scale; ctx.strokeText(label, tip[0], tip[1]);
+    ctx.fillStyle = '#7ad2df'; ctx.fillText(label, tip[0], tip[1]);
+    ctx.restore();
+  }
   for (const feature of probeRecords) {
     const p = feature.properties, [x, y] = feature.geometry.coordinates;
-    const pad = 16;
+    const nearM = p.near_m ?? 5, farM = p.far_m ?? 40, half = (p.half_fov_deg ?? 20) * Math.PI / 180;
+    // 屏幕像素：外沿在示意半径与真实 far 之间按对数插值，内沿（盲区）从 0 线性长到真实 near。
+    const far = Math.exp(Math.log(symbolic) + (Math.log(farM * scale) - Math.log(symbolic)) * t);
+    const near = nearM * scale * t;
+    const pad = far + 4;
     if (x * scale + ox < -pad || x * scale + ox > width + pad || y * scale + oy < -pad || y * scale + oy > height + pad) continue;
     ctx.save(); ctx.translate(x, y); ctx.rotate(p.yaw_deg * Math.PI / 180);
     ctx.scale(1 / scale, 1 / scale);
-    ctx.beginPath(); ctx.moveTo(6, 0); ctx.lineTo(-3, -3); ctx.lineTo(-3, 3); ctx.closePath();
-    ctx.fillStyle = '#7ad2df'; ctx.strokeStyle = '#17313e'; ctx.lineWidth = 1; ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, far, -half, half); ctx.arc(0, 0, near, half, -half, true); ctx.closePath();
+    ctx.fillStyle = '#7ad2df' + alpha; ctx.strokeStyle = '#7ad2df' + edge; ctx.lineWidth = 1; ctx.fill(); ctx.stroke();
+    if (near > 4) {
+      ctx.beginPath(); ctx.moveTo(dot, 0); ctx.lineTo(near, 0); ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]);
+    }
+    ctx.beginPath(); ctx.arc(0, 0, dot, 0, Math.PI * 2);
+    ctx.fillStyle = '#7ad2df'; ctx.strokeStyle = '#17313e'; ctx.fill(); ctx.stroke();
     ctx.restore();
   }
 }
@@ -440,7 +477,7 @@ function drawAbnormalTarget(context, target, now) {
   context.save(); context.translate(x, y); context.scale(1 / scale, 1 / scale);
   if (target.id === abnormalSelected) {
     context.beginPath(); context.arc(0, 0, 14, 0, Math.PI * 2);
-    context.fillStyle = '#ffffffbb'; context.fill(); context.strokeStyle = '#18334a'; context.lineWidth = 2; context.stroke();
+    context.fillStyle = '#0b1218bb'; context.fill(); context.strokeStyle = '#e6eef3'; context.lineWidth = 2; context.stroke();
   }
   context.fillStyle = color; context.strokeStyle = '#fff'; context.lineWidth = 2;
   context.beginPath();
@@ -454,7 +491,7 @@ function drawAbnormalTarget(context, target, now) {
   context.restore();
   context.font = `600 ${12 / scale}px system-ui`; context.textAlign = 'left'; context.lineJoin = 'round';
   const label = `${{vehicle: '异常车', armed_person: '持刀人员', patient: '病人'}[target.kind]} ${target.id.split('_').pop()}`;
-  context.strokeStyle = '#fff'; context.lineWidth = 4 / scale; context.strokeText(label, x + 16 / scale, y - 8 / scale);
+  context.strokeStyle = '#0b1218'; context.lineWidth = 4 / scale; context.strokeText(label, x + 16 / scale, y - 8 / scale);
   context.fillStyle = color; context.fillText(label, x + 16 / scale, y - 8 / scale);
 }
 function drawAbnormal(context, now, tracked) {
@@ -481,14 +518,14 @@ function drawTraffic(context) {
     // 仅保留最近两次记录点，不连接观测点，也不代替实时车辆。
     for (const event of recentTrafficEvents(target)) {
       const [x, y] = event.position_m;
-      const probe = event.source === 'probe', color = probe ? '#ad803c' : '#bc4b43';
+      const probe = event.source === 'probe', color = probe ? '#e0a752' : '#ff7a66';
       context.save(); context.translate(x, y); context.scale(1 / scale, 1 / scale);
       context.beginPath(); context.arc(0, 0, 9, 0, Math.PI * 2);
-      context.fillStyle = '#ffffffd9'; context.fill(); context.strokeStyle = color; context.lineWidth = 2; context.stroke();
+      context.fillStyle = '#0e171ed9'; context.fill(); context.strokeStyle = color; context.lineWidth = 2; context.stroke();
       context.beginPath(); context.arc(0, 0, 3, 0, Math.PI * 2); context.fillStyle = color; context.fill();
       const label = probe ? '路口监测点' : '超速记录点';
       context.font = '600 11px "Microsoft YaHei", sans-serif'; context.textAlign = 'left'; context.lineJoin = 'round';
-      context.strokeStyle = '#fff'; context.lineWidth = 4; context.strokeText(label, 13, 17);
+      context.strokeStyle = '#0b1218'; context.lineWidth = 4; context.strokeText(label, 13, 17);
       context.fillStyle = color; context.fillText(label, 13, 17);
       context.restore();
     }
@@ -543,6 +580,7 @@ function drawPursuitTrail(context, position) {
 function setSearchCoverage(records) {
   if (patrolRoads !== records) {
     patrolRoads = records;
+    $('workspace-stage')?.toggleAttribute('data-patrol', records.length > 0);
     scheduleMarkers();
   }
   if (!records.length || patrolRoadRequest) return;

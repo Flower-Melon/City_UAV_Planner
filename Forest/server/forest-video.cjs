@@ -1,10 +1,13 @@
 'use strict';
+// 机载画面：连 UE 内的 ForestUAV 视频插件（端口 41461，与城市 CityDroneVideo 同一套协议）。
+// 控制行 {drone, drones, mode, fps, width}：多架时 UE 每采一帧换下一架（帧头 rot:1），fps 为总预算（0 = 每帧）。
+// 帧：[u32 头长][头 JSON {t, drone, seq, w, h, mode, rot, source:"forest"}][u32 JPEG 长][JPEG]。
 
 const {createConnection} = require('node:net');
 
 const VIDEO_PORT = 41461;
 const MAX_HEADER_BYTES = 1024;
-const MAX_JPEG_BYTES = 2 * 1024 * 1024;
+const MAX_JPEG_BYTES = 4 * 1024 * 1024;
 
 module.exports = class ForestVideo {
   constructor(onFrame) {
@@ -12,8 +15,13 @@ module.exports = class ForestVideo {
     this.control = '';
   }
 
-  subscribe(drones) {
-    const control = drones.length ? JSON.stringify({drones}) + '\n' : '';
+  // wanted: {drones: [...], fps, width, mode}；drones 为空则断开（UE 无连接时不采集、不占帧）。
+  subscribe(wanted) {
+    const drones = wanted?.drones || [];
+    const control = drones.length ? JSON.stringify({
+      drone: drones[0], drones, mode: wanted.mode || 'capture',
+      fps: Number.isFinite(wanted.fps) ? wanted.fps : 30, ...(wanted.width ? {width: wanted.width} : {}),
+    }) + '\n' : '';
     if (control === this.control) return;
     this.control = control;
     if (!control) {
@@ -49,7 +57,7 @@ module.exports = class ForestVideo {
         let header;
         try { header = JSON.parse(buffer.toString('utf8', 4, 4 + headerLength)); }
         catch { return socket.destroy(); }
-        const jpeg = buffer.subarray(imageStart, end);
+        const jpeg = Buffer.from(buffer.subarray(imageStart, end));
         buffer = buffer.subarray(end);
         if (header?.source !== 'forest' || typeof header.drone !== 'string' || !Number.isSafeInteger(header.t) ||
             jpeg.readUInt16BE(0) !== 0xffd8 || jpeg.readUInt16BE(jpeg.length - 2) !== 0xffd9) {

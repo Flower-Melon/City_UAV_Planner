@@ -1,0 +1,59 @@
+/* 城市 / 森林共用外壳（12-19 从城市 styles.css 抽出）：顶栏、三栏网格、可拖动分隔线。
+   在各自页面样式之前加载，页面里的窄屏媒体查询仍可覆盖这里。颜色只用 tokens.css。 */
+/* ① 顶栏 */
+.app-header { display: flex; align-items: center; gap: 20px; height: var(--header-h); padding: 0 16px; background: var(--bg-1); border-bottom: 1px solid var(--line-soft); }
+.app-brand { display: flex; align-items: center; gap: 10px; flex: none; }
+.app-brand h1 { margin: 0; font-size: var(--fs-lg); font-weight: 600; letter-spacing: .02em; white-space: nowrap; }
+.app-mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: var(--accent-soft); color: var(--accent); }
+.app-mark svg { width: 17px; height: 17px; }
+.scene-switch { display: flex; flex: none; gap: 2px; padding: 3px; border: 1px solid var(--line-soft); border-radius: var(--radius-ctrl); background: var(--bg-2); }
+.scene-tab { padding: 3px 14px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); font-size: var(--fs-sm); text-decoration: none; white-space: nowrap; }
+.scene-tab[aria-current="page"] { background: var(--bg-4); color: var(--text-1); font-weight: 500; }
+.scene-tab:disabled { opacity: .55; }
+.app-mission { display: flex; flex: 1; justify-content: center; min-width: 0; }
+.mission-pill { display: flex; align-items: center; gap: 8px; max-width: 100%; margin: 0; padding: 4px 14px; border: 1px solid var(--line-soft); border-radius: 999px; background: var(--bg-2); color: var(--text-2); font-size: var(--fs-xs); }
+.mission-pill::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
+.mission-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mission-pill[data-state="busy"] { color: var(--text-1); }
+.mission-pill[data-state="busy"]::before { background: var(--info); box-shadow: 0 0 0 3px #6cb6ff33; }
+.mission-pill[data-state="ready"]::before { background: var(--accent); box-shadow: 0 0 0 3px #5edbc033; }
+.mission-pill[data-state="question"] { color: var(--warn); }
+.mission-pill[data-state="question"]::before { background: var(--warn); }
+.mission-pill[data-state="error"] { color: var(--danger); }
+.mission-pill[data-state="error"]::before { background: var(--danger-strong); }
+.app-status { display: flex; align-items: center; gap: 14px; flex: none; }
+.connection-state { display: flex; align-items: center; gap: 7px; color: var(--text-2); font-size: var(--fs-xs); white-space: nowrap; }
+.connection-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
+.connection-state[data-state="online"]::before { background: var(--accent); }
+.connection-state[data-state="offline"]::before { background: var(--warn); }
+.app-status .readout { display: flex; align-items: baseline; gap: 5px; padding: 3px 10px; border-color: var(--line-soft); background: var(--bg-2); color: var(--text-2); font-size: var(--fs-xs); white-space: nowrap; }
+.readout strong { color: var(--text-1); font: 500 var(--fs-xs) var(--font-mono); }
+.readout-divider { opacity: .6; }
+.app-reset { padding: 4px 12px; border-color: var(--danger-line); background: transparent; color: var(--danger); font-size: var(--fs-xs); white-space: nowrap; }
+.app-reset:hover:not(:disabled) { background: var(--danger-soft); }
+.workspace-task-jump { display: none; }
+
+/* 外壳网格：左栏 / 主视图 / 右栏 */
+.workspace { display: grid; grid-template: "mission stage rail" minmax(0, 1fr) / var(--mission-w) minmax(0, 1fr) var(--rail-w); height: calc(100dvh - var(--header-h)); min-height: 480px; }
+/* 宽屏：左栏 | 主视图 | 右栏 之间的两条分隔线可拖动，宽度存本机（workspace.js ColumnResizer） */
+.workspace-splitter { display: none; }
+@media (min-width: 1200px) {
+  .workspace { position: relative; }
+  .workspace-splitter { display: block; position: absolute; top: 0; bottom: 0; z-index: 6; width: 10px; cursor: col-resize; touch-action: none; outline: none; }
+  #mission-splitter { left: calc(var(--mission-w) - 5px); }
+  #rail-splitter { right: calc(var(--rail-w) - 5px); }
+  .workspace-splitter::after { content: ""; position: absolute; top: 0; bottom: 0; left: 4px; width: 2px; background: transparent; transition: background-color .15s; }
+  .workspace-splitter:hover::after, .workspace-splitter:focus-visible::after, .workspace-splitter[data-dragging]::after { background: var(--accent); }
+  .workspace[data-resizing] { cursor: col-resize; user-select: none; }
+}
+.workspace-immersive .app-header { display: none; }
+.workspace-immersive .workspace { height: 100dvh; }
+
+/* 主视图放大机载画面后，地图与画面之间的分隔线（--stage-map-share 由 splitters.js 写入） */
+.stage-splitter { display: none; }
+@media (min-width: 1001px) {
+  .workspace-stage[data-camera][data-camera-expanded] .stage-splitter { display: block; position: absolute; top: 0; bottom: 0; left: calc(var(--stage-map-share, 33.333%) - 5px); z-index: 5; width: 10px; cursor: col-resize; touch-action: none; outline: none; }
+  .stage-splitter::after { content: ""; position: absolute; top: 0; bottom: 0; left: 4px; width: 2px; background: transparent; transition: background-color .15s; }
+  .stage-splitter:hover::after, .stage-splitter:focus-visible::after, .stage-splitter[data-dragging]::after { background: var(--accent); }
+  .stage-content[data-resizing] { cursor: col-resize; user-select: none; }
+}

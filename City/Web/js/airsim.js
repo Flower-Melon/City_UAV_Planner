@@ -30,7 +30,7 @@
   }
 
   const $ = id => document.getElementById(id);
-  const colors = ['#e6553f', '#237fc1', '#1b9c78', '#925bcc', '#d89120'];
+  const colors = ['#c59cff', '#ff9ec7', '#8fe3ff', '#ffe08a', '#b8f28a'];
   const container = $('drone-cameras'), panel = $('uav-camera-panel'), status = $('airsim-status');
   const dialog = $('camera-dialog'), expand = $('camera-expand');
   const back = $('camera-back'), close = $('camera-close'), wallContext = $('camera-wall-context');
@@ -189,7 +189,6 @@
     stats.events.push([Date.now(), event, String(detail)]);
     if (stats.events.length > 2000) stats.events.shift();
   };
-  const HEADER_END = new Uint8Array([13, 10, 13, 10]);
   const stage = $('workspace-stage'), stagePanel = $('stage-camera'), stageSelect = $('stage-camera-drone');
   const stageRole = $('stage-camera-role'), stageLocate = $('stage-camera-locate'), stageExpand = $('stage-camera-expand');
   const stageSwitch = $('stage-view-switch'), showMap = $('stage-show-map'), showCamera = $('stage-show-camera');
@@ -197,13 +196,38 @@
   const stageCanvas = $('stage-camera-image');
   const stagePreview = {canvas: stageCanvas, context: stageCanvas.getContext('2d'), placeholder: $('stage-camera-message')};
   const narrowStage = matchMedia('(max-width: 1000px)');
+  // 宽屏（右栏在侧边）时机载画面放在右栏"机队"页顶部，可收起；放大时回到主视图与地图并排。
+  const railDock = matchMedia('(min-width: 1200px)');
+  const stageSlot = $('fleet-stage-slot'), stageCollapse = $('stage-camera-collapse');
+  const stageContent = stage.querySelector('.stage-content');
+  const collapseKey = 'city-stage-camera-collapsed';
+  let stageCollapsed = false;
+  try { stageCollapsed = localStorage.getItem(collapseKey) === '1'; } catch {}
   let stageDrone, requestedDrone, stageMissionId;
-  let stageChoices = [], stageRoles = new Map();
+  let stageChoices = [], stageRoles = new Map(), stageOptionsKey;
   let pursuitAvailable = false, pursuitSelected = false;
-  const stageShowingVideo = () => !document.hidden && !dialog.open &&
+  const stageDocked = () => railDock.matches && !stage.hasAttribute('data-camera-expanded');
+  // 放在右栏时：切到其他标签页、或收起了（追踪画面不受收起影响）就不拉画面。
+  const stageDockHidden = () => stageDocked() && (panel.hidden || (stageCollapsed && !pursuitSelected));
+  const stageShowingVideo = () => !document.hidden && !dialog.open && !stageDockHidden() &&
     (!narrowStage.matches || stage.dataset.stageView === 'camera');
   const stageStreaming = () => !!stageDrone && !pursuitSelected && stageShowingVideo();
-  const droneRole = name => window.pursuitView?.roleFor(name) || stageRoles.get(name);
+  const manualFlights = new Map();
+  let standbyMonitors = [];
+  let returningDrones = new Set(), lastFlying = null;
+  const droneRole = name => window.pursuitView?.roleFor(name) || manualFlights.get(name)?.role || stageRoles.get(name) ||
+    (standbyMonitors.includes(name) ? '监控机' : undefined);
+  // 机队列表和画面下拉菜单共用的状态与先后顺序。
+  const flightGroups = {active: '执行任务', returning: '返航中', monitor: '高空监控', preparing: '准备中', idle: '待命'};
+  const flightLabels = {active: '飞行中', returning: '返航中', monitor: '监控中', preparing: '准备中', idle: '待命'};
+  const groupOrder = Object.keys(flightGroups);
+  function flightGroup(drone) {
+    if (!drone.airborne) return drone.available ? 'idle' : 'preparing';
+    if (returningDrones.has(drone.name) || manualFlights.get(drone.name)?.returning) return 'returning';
+    return droneRole(drone.name) === '监控机' ? 'monitor' : 'active';
+  }
+  const byFlightGroup = drones => [...drones].sort((a, b) =>
+    groupOrder.indexOf(flightGroup(a)) - groupOrder.indexOf(flightGroup(b)) || a.name.localeCompare(b.name));
 
   function setStageView(view) {
     stage.dataset.stageView = view;
@@ -211,13 +235,36 @@
     showCamera.setAttribute('aria-pressed', String(view === 'camera'));
   }
 
+  function placeStageCamera() {
+    const docked = stageDocked();
+    const parent = docked ? stageSlot : stageContent;
+    if (stagePanel.parentNode !== parent) parent.append(stagePanel);
+    stage.toggleAttribute('data-camera-docked', docked);
+    stageCollapse.hidden = !docked;
+    stagePanel.toggleAttribute('data-collapsed', docked && stageCollapsed);
+    const label = stageCollapsed ? '展开机载画面' : '收起机载画面';
+    stageCollapse.setAttribute('aria-expanded', String(!stageCollapsed));
+    stageCollapse.setAttribute('aria-label', label);
+    stageCollapse.title = label;
+  }
+
+  function collapseStageCamera(collapsed) {
+    stageCollapsed = collapsed;
+    try { localStorage.setItem(collapseKey, collapsed ? '1' : '0'); } catch {}
+    placeStageCamera();
+  }
+
   function expandStageCamera(expanded) {
     stage.toggleAttribute('data-camera-expanded', expanded);
-    const label = expanded ? '还原机载画面大小' : '放大机载画面';
+    const label = expanded ? (railDock.matches ? '放回右栏' : '还原机载画面大小') : '放大机载画面';
     stageExpand.setAttribute('aria-pressed', String(expanded));
     stageExpand.setAttribute('aria-label', label);
     stageExpand.title = label;
+    placeStageCamera();
   }
+
+  // 放大后地图与画面之间的分隔线：拖动或方向键调宽度，双击恢复默认（地图 1/3），比例存本机（/shared/js/splitters.js）。
+  UavSplitters.share({splitter: $('stage-splitter'), content: stageContent, key: 'city-stage-map-share'});
 
   function showPlaceholder(view, message) {
     view.canvas.hidden = true;
@@ -225,23 +272,55 @@
     if (view.placeholder.textContent !== message) view.placeholder.textContent = message;
   }
 
-  function renderStageCamera(airborne) {
+  const selectOpen = () => { try { return stageSelect.matches(':open'); } catch { return false; } };
+
+  // 按状态分组、上色；菜单展开时不改动，避免选项在手底下跳。
+  function renderStageOptions(drones) {
+    const ordered = byFlightGroup(drones);
+    const key = ordered.map(drone => drone.name + ':' + flightGroup(drone)).join();
+    if (key === stageOptionsKey || selectOpen()) return;
+    stageOptionsKey = key;
+    stageSelect.replaceChildren(...groupOrder.flatMap(group => {
+      const members = ordered.filter(drone => flightGroup(drone) === group);
+      if (!members.length) return [];
+      const section = document.createElement('optgroup');
+      section.label = flightGroups[group];
+      section.dataset.state = group;
+      section.append(...members.map(drone => new Option(drone.name, drone.name)));
+      return [section];
+    }));
+  }
+
+  // 优先显示执行任务/飞行中的无人机；全部待命时显示一架待命机（12-17 用户定）。
+  // 只看实际在飞的，已返航的不再占着画面；手动选的那架落地后，或它待命时有别的飞机起飞，恢复自动切换（12-22）。
+  function renderStageCamera(drones, airborne) {
     const previous = stageDrone;
     if (connected) {
-      const names = airborne.map(drone => drone.name);
-      if (names.length !== stageChoices.length || names.some((name, index) => name !== stageChoices[index])) {
-        stageChoices = names;
-        stageSelect.replaceChildren(...names.map(name => new Option(name, name)));
-      }
-      if (!names.includes(requestedDrone)) requestedDrone = undefined;
-      const ranked = ['巡查机', '送药机', '处置机', '监控机'].map(role =>
-        names.filter(name => stageRoles.get(name) === role));
-      const preferred = ranked.find(group => group.length) || names;
-      stageDrone = requestedDrone || (preferred.includes(previous) ? previous : preferred[0]);
+      const names = drones.map(drone => drone.name);
+      stageChoices = names;
+      renderStageOptions(drones);
+      const flying = new Set(airborne.map(drone => drone.name));
+      const tookOff = !!lastFlying && [...flying].some(name => !lastFlying.has(name));
+      if (!names.includes(requestedDrone) || !flying.has(requestedDrone) && (tookOff || lastFlying?.has(requestedDrone)))
+        requestedDrone = undefined;
+      if (tookOff && !fleetBody.matches(':hover')) fleetBody.scrollTop = 0;
+      lastFlying = flying;
+      const inGroup = group => airborne.filter(drone => flightGroup(drone) === group).map(drone => drone.name);
+      const roleRank = ['巡查机', '送药机', '处置机'];
+      const rank = name => roleRank.includes(droneRole(name)) ? roleRank.indexOf(droneRole(name)) : roleRank.length;
+      const working = inGroup('active').sort((a, b) => rank(a) - rank(b)), returning = inGroup('returning');
+      // 正在看的那架还在执行或返航就不切走。
+      const preferred = [working.includes(previous) || returning.includes(previous) ? [previous] : [],
+        working, returning, inGroup('monitor')].find(group => group.length);
+      // 全部待命时选定后保持不变，位置偶尔短暂缺失不切机；首选有位置的一架。
+      const standby = names.includes(previous) ? previous :
+        drones.find(located)?.name || names[0];
+      stageDrone = requestedDrone || (preferred ? (preferred.includes(previous) ? previous : preferred[0]) : standby);
     }
     const showVideo = !!stageDrone || pursuitSelected;
     stagePanel.hidden = stageSwitch.hidden = !showVideo;
     stage.toggleAttribute('data-camera', showVideo);
+    placeStageCamera();
     droneView.hidden = pursuitSelected || !stageDrone;
     pursuitView.hidden = !pursuitSelected;
     pursuitButton.hidden = !pursuitAvailable;
@@ -261,11 +340,17 @@
       if (!showVideo && stage.hasAttribute('data-camera-expanded')) expandStageCamera(false);
       return;
     }
-    if (stageSelect.value !== stageDrone) stageSelect.value = stageDrone;
+    if (stageSelect.value !== stageDrone && !selectOpen()) stageSelect.value = stageDrone;
     stageSelect.disabled = !connected;
     stageLocate.disabled = !connected || !window.liveMap?.isReady() ||
-      !located(airborne.find(drone => drone.name === stageDrone));
-    const role = droneRole(stageDrone) || '飞行中';
+      !located(drones.find(drone => drone.name === stageDrone));
+    const stageRecord = drones.find(drone => drone.name === stageDrone);
+    const state = stageRecord ? flightGroup(stageRecord) : 'idle';
+    if (stageSelect.dataset.state !== state) stageSelect.dataset.state = state;
+    // 落地后只显示待命，不再沿用上一趟的角色。
+    const flightRole = stageRecord?.airborne && droneRole(stageDrone);
+    const role = !flightRole ? stageRecord ? flightLabels[state] : ''
+      : state === 'returning' ? `${flightRole} · ${flightLabels[state]}` : flightRole;
     if (stageRole.textContent !== role) stageRole.textContent = role;
     if (!connected) showPlaceholder(stagePreview, '仿真连接中断，正在重连…');
   }
@@ -275,6 +360,7 @@
     requestedDrone = name;
     pursuitSelected = false;
     if (narrowStage.matches) setStageView('camera');
+    if (stageCollapsed) collapseStageCamera(false);
     render();
   }
 
@@ -283,11 +369,15 @@
   showCamera.onclick = () => { setStageView('camera'); render(); };
   stageSelect.onchange = () => selectStageDrone(stageSelect.value);
   stageLocate.onclick = () => locateDrone(stageDrone, 2);
-  stageExpand.onclick = () => expandStageCamera(!stage.hasAttribute('data-camera-expanded'));
+  stageExpand.onclick = () => { expandStageCamera(!stage.hasAttribute('data-camera-expanded')); render(); };
+  stageCollapse.onclick = () => { collapseStageCamera(!stageCollapsed); render(); };
   narrowStage.addEventListener('change', () => {
     if (narrowStage.matches) expandStageCamera(false);
     render();
   });
+  railDock.addEventListener('change', () => { expandStageCamera(stage.hasAttribute('data-camera-expanded')); render(); });
+  // 右栏换标签页：离开"机队"页就停画面，回来再拉。
+  window.addEventListener('sidebar:change', () => render());
   window.addEventListener('workspace:show-map', () => {
     if (stage.dataset.stageView === 'camera') { setStageView('map'); render(); }
   });
@@ -317,10 +407,21 @@
     render();
     pursuitButton.focus({preventScroll: true});
   };
+  window.addEventListener('abnormal:flight', ({detail}) => {
+    if (detail.role) manualFlights.set(detail.drone, detail);
+    else manualFlights.delete(detail.drone);
+    render();
+  });
+  // 归档只结束上一轮记录，手动派出的飞机和画面不受影响。
+  window.addEventListener('mission:reset', ({detail}) => { if (!detail?.archived) manualFlights.clear(); });
+  window.addEventListener('mission:standby', ({detail}) => { standbyMonitors = detail; });
   window.addEventListener('workspace:mission', ({detail: mission}) => {
     if (stageMissionId !== mission?.mission_id) requestedDrone = undefined;
     stageMissionId = mission?.mission_id;
     stageRoles = new Map();
+    returningDrones = new Set([...(mission?.rescues || []), ...(mission?.responses || [])]
+      .filter(action => ['returning', 'recovering'].includes(action.status) ||
+        action.status === 'responding' && action.phase === 'returning').map(action => action.drone_id));
     for (const task of mission?.tasks || []) {
       if (task.monitor?.drone_id) stageRoles.set(task.monitor.drone_id, '监控机');
       for (const name of [task.drone_id, ...(task.drone_ids || [])]) {
@@ -328,24 +429,50 @@
       }
     }
     for (const action of mission?.rescues || []) {
-      if (action.drone_id && ['dispatching', 'delivering', 'returning'].includes(action.status))
+      if (action.drone_id && ['dispatching', 'delivering', 'returning', 'recovering'].includes(action.status))
         stageRoles.set(action.drone_id, '送药机');
     }
     for (const action of mission?.responses || []) {
-      if (action.drone_id && ['dispatching', 'responding'].includes(action.status))
+      if (action.drone_id && ['dispatching', 'responding', 'recovering'].includes(action.status))
         stageRoles.set(action.drone_id, '处置机');
     }
     render();
   });
 
-  function stopStream(card, message) {
-    card.stream?.controller.abort(); card.stream = null;
+  // 整个页面只保留一条视频连接：主画面那一架，或监控墙当前滚动可见的几架，合并在同一条流里。
+  // 浏览器对同一地址最多 6 个连接，原来逐架开流时，超过 5 架就会挤掉状态轮询，
+  // 4 秒超时后判为断线、清空监控墙再重连，表现为滚动时弹回顶部。
+  let feed = null;
+  const visibleCards = new Set();
+  let visibilityTimer = 0;
+  const cardObserver = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) visibleCards.add(entry.target.dataset.drone);
+      else visibleCards.delete(entry.target.dataset.drone);
+    }
+    clearTimeout(visibilityTimer);
+    visibilityTimer = setTimeout(render, 150);
+  }, {root: fleetBody, rootMargin: '24px 0px'});
+
+  function cardPlaceholder(card, message) {
     showPlaceholder(card, message);
     if (card.root.dataset.drone === stageDrone) {
       showPlaceholder(stagePreview, connected ? message : '仿真连接中断，正在重连…');
     }
   }
-  function stopAll(message) { for (const card of cards.values()) stopStream(card, message); }
+  function stopFeed(message) {
+    if (!feed) return;
+    const old = feed; feed = null; old.controller.abort();
+    if (message === undefined) return;
+    for (const name of old.names) {
+      const card = cards.get(name);
+      if (card) cardPlaceholder(card, message);
+    }
+  }
+  function stopAll(message) {
+    stopFeed();
+    for (const card of cards.values()) cardPlaceholder(card, message);
+  }
   function openMonitor(name = null, opener = expand) {
     focused = name;
     if (!dialog.open) {
@@ -388,7 +515,8 @@
   }
 
   function flightState(drone) {
-    return drone.airborne ? '飞行中' : drone.available ? '待命' : '准备中';
+    if (drone.airborne && standbyMonitors.includes(drone.name)) return '悬停待命';
+    return flightLabels[flightGroup(drone)];
   }
 
   function locateDrone(name, scale) {
@@ -402,7 +530,7 @@
     row.dataset.drone = name;
     row.style.setProperty('--drone-color', color);
     row.innerHTML = '<th scope="row"><span class="fleet-identity"></span><span class="fleet-role" hidden></span></th>' +
-      '<td class="fleet-state"></td><td class="fleet-telemetry"></td><td class="fleet-coordinates fleet-telemetry"></td>' +
+      '<td class="fleet-state"></td><td class="fleet-telemetry"></td>' +
       '<td class="fleet-operations"><div class="fleet-row-actions">' +
       '<button type="button" data-locate>定位</button><button type="button" class="drone-show-stage"></button></div></td>';
     row.querySelector('.fleet-identity').textContent = name;
@@ -417,8 +545,7 @@
         stageSelect.focus({preventScroll: true});
       }
     };
-    const entry = {row, role: row.querySelector('.fleet-role'), state: row.cells[1], speed: row.cells[2],
-      position: row.cells[3], locate, showInStage};
+    const entry = {row, role: row.querySelector('.fleet-role'), state: row.cells[1], speed: row.cells[2], locate, showInStage};
     rosterRows.set(name, entry);
     return entry;
   }
@@ -431,9 +558,7 @@
     for (const [name, {row}] of rosterRows) {
       if (!names.has(name)) { row.remove(); rosterRows.delete(name); }
     }
-    const ordered = [...drones].sort((a, b) => Number(b.airborne === true) - Number(a.airborne === true) ||
-      a.name.localeCompare(b.name));
-    for (const [index, drone] of ordered.entries()) {
+    for (const [index, drone] of byFlightGroup(drones).entries()) {
       const entry = rosterRows.get(drone.name) || createRosterRow(drone);
       if (rosterBody.children[index] !== entry.row)
         rosterBody.insertBefore(entry.row, rosterBody.children[index] || null);
@@ -443,12 +568,12 @@
       entry.row.toggleAttribute('data-camera-current', current);
       entry.role.hidden = !role;
       setText(entry.role, role || '');
-      entry.state.toggleAttribute('data-airborne', drone.airborne === true);
+      entry.state.dataset.state = flightGroup(drone);
       setText(entry.state, flightState(drone));
       setText(entry.speed, Number.isFinite(drone.speed_m_s) ? drone.speed_m_s.toFixed(1) : '—');
-      setText(entry.position, hasPosition ? drone.position_m.map(value => value.toFixed(1)).join(' / ') : '—');
+      // 世界坐标只供排查，停在“定位”上才显示。
+      entry.locate.title = hasPosition ? 'X / Y / Z：' + drone.position_m.map(value => value.toFixed(1)).join(' / ') + ' m' : '';
       entry.locate.disabled = !hasPosition || !window.liveMap?.isReady();
-      entry.showInStage.hidden = !drone.airborne;
       if (entry.showInStage.getAttribute('aria-pressed') !== String(current))
         entry.showInStage.setAttribute('aria-pressed', String(current));
       setText(entry.showInStage, current ? '主画面' : '查看画面');
@@ -478,95 +603,69 @@
     actions.append(locate, zoom);
     view.append(canvas, placeholder, overlay); root.append(heading, view, position); container.append(root);
     const card = {root, badge, locate, zoom, canvas, context: canvas.getContext('2d'), placeholder, overlay, position,
-      stream: null, frames: [], lastFrame: 0};
-    cards.set(name, card); return card;
+      pending: null, drawing: false, frames: [], lastFrame: 0};
+    cards.set(name, card); cardObserver.observe(root); return card;
   }
-  function concat(a, b) {
-    const out = new Uint8Array(a.length + b.length); out.set(a); out.set(b, a.length); return out;
-  }
-  function indexOf(buffer, pattern) {
-    outer: for (let i = 0; i + pattern.length <= buffer.length; i++) {
-      for (let j = 0; j < pattern.length; j++) if (buffer[i + j] !== pattern[j]) continue outer;
-      return i;
-    }
-    return -1;
-  }
-  function paintFrame(view, bitmap) {
-    if (view.canvas.width !== bitmap.width || view.canvas.height !== bitmap.height) {
-      view.canvas.width = bitmap.width;
-      view.canvas.height = bitmap.height;
-    }
-    view.context.drawImage(bitmap, 0, 0);
-    view.canvas.hidden = false;
-    view.placeholder.hidden = true;
-  }
+  const paintFrame = UavVideoFeed.paint;
   // 每张卡片独立解码，只保留最新帧；多机画面互不覆盖。
-  async function readStream(card, name, url, controller) {
-    let pending = null, drawing = false;
-    const draw = async () => {
-      if (drawing || !pending) return;
-      drawing = true;
-      const {bytes, captured} = pending; pending = null;
-      try {
-        const bitmap = await createImageBitmap(new Blob([bytes], {type: 'image/jpeg'}));
-        try {
-          if (card.stream?.controller !== controller) return;
-          if (dialog.open && !card.root.hidden) paintFrame(card, bitmap);
-          if (name === stageDrone && stageStreaming()) paintFrame(stagePreview, bitmap);
-        } finally { bitmap.close(); }
-        card.lastFrame = Date.now();
-        card.frames.push([card.lastFrame, captured]);
-        card.frames = card.frames.filter(frame => card.lastFrame - frame[0] <= 1000);
-        stats.frames.push([card.lastFrame, captured, name]);
-        if (stats.frames.length > 200000) stats.frames.splice(0, 100000);
-        if (!card.overlay.hidden) {
-          const delay = captured ? ` · ${Math.max(0, card.lastFrame - captured)} ms` : '';
-          card.overlay.textContent = `${card.frames.length} fps${delay}`;
-        }
-      } catch {} finally {
-        drawing = false;
-        if (pending && !controller.signal.aborted) void draw();
-      }
-    };
+  async function drawCard(card, name) {
+    if (card.drawing || !card.pending) return;
+    card.drawing = true;
+    const {bytes, captured} = card.pending; card.pending = null;
     try {
-      const response = await fetch(url, {cache: 'no-store', signal: controller.signal});
-      if (!response.ok || !response.body) throw new Error('视频流不可用');
-      const reader = response.body.getReader(), decoder = new TextDecoder();
-      let buffer = new Uint8Array(0);
-      for (;;) {
-        const {value, done} = await reader.read();
-        if (done) break;
-        buffer = concat(buffer, value);
-        for (;;) {
-          const end = indexOf(buffer, HEADER_END);
-          if (end < 0) break;
-          const head = decoder.decode(buffer.subarray(0, end));
-          const length = Number(/Content-Length:\s*(\d+)/i.exec(head)?.[1]);
-          const start = end + HEADER_END.length;
-          if (!Number.isFinite(length)) { buffer = buffer.subarray(start); continue; }
-          if (buffer.length < start + length) break;
-          pending = {bytes: buffer.slice(start, start + length), captured: Number(/X-Frame-Time:\s*(\d+)/i.exec(head)?.[1]) || 0};
-          stats.received++; buffer = buffer.subarray(start + length); void draw();
-        }
+      const bitmap = await createImageBitmap(new Blob([bytes], {type: 'image/jpeg'}));
+      try {
+        if (cards.get(name) !== card) return;
+        if (dialog.open && !card.root.hidden) paintFrame(card, bitmap);
+        if (name === stageDrone && stageStreaming()) paintFrame(stagePreview, bitmap);
+      } finally { bitmap.close(); }
+      card.lastFrame = Date.now();
+      card.frames.push([card.lastFrame, captured]);
+      card.frames = card.frames.filter(frame => card.lastFrame - frame[0] <= 1000);
+      stats.frames.push([card.lastFrame, captured, name]);
+      if (stats.frames.length > 200000) stats.frames.splice(0, 100000);
+      if (!card.overlay.hidden) {
+        const delay = captured ? ` · ${Math.max(0, card.lastFrame - captured)} ms` : '';
+        card.overlay.textContent = `${card.frames.length} fps${delay}`;
       }
-    } catch (error) { note('stream-end', `${name}: ${controller.signal.aborted ? 'aborted' : error.message}`); }
-    if (card.stream?.controller === controller) {
-      stopStream(card, '画面连接中断，正在重连…');
+    } catch {} finally {
+      card.drawing = false;
+      if (card.pending && cards.get(name) === card) void drawCard(card, name);
     }
   }
-  function ensureStream(card, name) {
-    if (card.stream && Date.now() - card.lastFrame > 6000) stopStream(card, '正在重新连接画面…');
-    if (card.stream) return;
-    const controller = new AbortController(); card.stream = {controller}; card.lastFrame = Date.now();
-    const query = new URLSearchParams({camera: name, mode: video.mode});
+  async function readFeed(current, url) {
+    const {controller, names} = current;
+    try {
+      await UavVideoFeed.read(url, controller.signal, ({bytes, captured, drone}) => {
+        stats.received++;
+        // 旧版服务不带 X-Drone，只会按 camera 参数传一架。
+        const name = drone ?? (names.length === 1 ? names[0] : null);
+        const card = name && names.includes(name) ? cards.get(name) : null;
+        if (!card) return;
+        current.lastFrame = Date.now();
+        card.pending = {bytes, captured};
+        void drawCard(card, name);
+      });
+    } catch (error) { note('stream-end', `${current.key}: ${controller.signal.aborted ? 'aborted' : error.message}`); }
+    if (feed === current) stopFeed('画面连接中断，正在重连…');
+  }
+  function updateFeed(names) {
+    const key = names.join(',');
+    if (feed?.key === key && Date.now() - feed.lastFrame <= 6000) return;
+    if (feed) stopFeed(feed.key === key ? '正在重新连接画面…' : undefined);
+    if (!names.length) return;
+    const current = feed = {controller: new AbortController(), key, names, lastFrame: Date.now()};
+    const query = new URLSearchParams({cameras: key, camera: names[0], mode: video.mode});
+    // 单路沿用默认 30 帧；多路（监控墙）放开总量，UE 每帧都出图、各路轮流分（12-17 用户定，PIE 实测见 drone-video.md）。
     if (video.fps !== null) query.set('fps', video.fps);
-    note('stream-start', name); void readStream(card, name, `/api/airsim/stream?${query}`, controller);
+    else if (names.length > 1) query.set('fps', '0');
+    note('stream-start', key); void readFeed(current, `/api/airsim/stream?${query}`);
   }
 
   function render() {
     const drones = connected ? records : [];
     const airborne = drones.filter(drone => drone.airborne === true);
-    renderStageCamera(airborne);
+    renderStageCamera(drones, airborne);
     $('fleet-total').textContent = connected ? records.length : '—';
     $('fleet-active').textContent = connected ? airborne.length : '—';
     $('fleet-idle').textContent = connected ? records.filter(drone => drone.available === true && drone.airborne !== true).length : '—';
@@ -600,13 +699,15 @@
       setText($('fleet-empty-message'), !connected ? '请启动仿真以查看机载画面。' :
         drones.length ? '切换到「全部无人机」可查看待命画面。' : '');
     }
-    const stageSource = stageStreaming() ? airborne.find(drone => drone.name === stageDrone) : null;
+    const stageSource = stageStreaming() ? drones.find(drone => drone.name === stageDrone) : null;
     const viewDrones = stageSource ? [stageSource] : wallDrones;
     for (const [name, card] of cards) {
       if (!viewDrones.some(drone => drone.name === name)) {
-        stopStream(card, '正在连接机载画面…'); card.root.remove(); cards.delete(name);
+        cardPlaceholder(card, '正在连接机载画面…');
+        cardObserver.unobserve(card.root); visibleCards.delete(name); card.root.remove(); cards.delete(name);
       }
     }
+    const streamNames = [];
     for (const [index, drone] of viewDrones.entries()) {
       const included = !selected || drone.name === selected;
       let card = cards.get(drone.name);
@@ -625,9 +726,10 @@
           setText(card.position, `X ${x.toFixed(1)} · Y ${y.toFixed(1)} · Z ${z.toFixed(1)} m${speed}`);
         } else setText(card.position, '正在校准位置…');
       }
-      if (included && !document.hidden) ensureStream(card, drone.name);
-      else if (card.stream || !card.canvas.hidden) stopStream(card, '等待实时画面');
+      // 划出视野的卡片停流，保留最后一帧；监控墙一次只拉可见的几架，帧率也不被摊薄。
+      if (included && (stageSource || visibleCards.has(drone.name))) streamNames.push(drone.name);
     }
+    updateFeed(document.hidden ? [] : streamNames);
   }
 
   function disconnected() {
@@ -660,7 +762,9 @@
     const interval = connected && !document.hidden ? 150 : 700;
     if (current === generation) timer = setTimeout(update, Math.max(0, interval - (performance.now() - started)));
   }
-  window.addEventListener('mission:reset', () => { stopAll('正在复位…'); void update(); });
+  window.addEventListener('mission:reset', ({detail}) => {
+    if (!detail?.archived) { stopAll('正在复位…'); void update(); }
+  });
   window.addEventListener('sidebar:change', render);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { stopAll('等待实时画面'); window.pursuitView?.setVisible(false); }

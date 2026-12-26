@@ -268,7 +268,7 @@ class PythonBridge:
                             on_event({"type": "drone_selected", "drone_id": drone_id})
                     phase = getattr(record, "response_phase", None)
                     if phase is not None and on_event is not None:
-                        on_event({"type": "response_phase", "phase": phase})
+                        on_event({"type": "response_phase", "phase": phase, "failure": getattr(record, "failure", None)})
 
             logger = logging.getLogger(respond_armed_person.__module__)
             handler = ResponseHandler()
@@ -312,7 +312,7 @@ class PythonBridge:
                             on_event({"type": "delivery_target_selected", "target_position": target_position})
                     phase = getattr(record, "delivery_phase", None)
                     if phase is not None and on_event is not None:
-                        on_event({"type": "delivery_phase", "phase": phase})
+                        on_event({"type": "delivery_phase", "phase": phase, "failure": getattr(record, "failure", None)})
 
             logger = logging.getLogger(deliver_medicine.__module__)
             handler = RescueHandler()

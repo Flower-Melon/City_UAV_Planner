@@ -1,0 +1,59 @@
+/* 设计变量：城市巡查与森林救火两个场景共用。改颜色、字号、圆角只改这里。 */
+:root {
+  /* 表面层级：由深到浅 */
+  --bg-0: #0b1218;        /* 画布、地图底 */
+  --bg-1: #0e171e;        /* 顶栏、浮层 */
+  --bg-2: #111b23;        /* 左右侧栏 */
+  --bg-3: #172430;        /* 卡片、输入框 */
+  --bg-4: #1f2f3c;        /* 悬停、选中 */
+  --line: #2a3b48;
+  --line-soft: #22323e;
+  --overlay: #0e171ee8;   /* 地图上的浮动控件 */
+
+  /* 文字 */
+  --text-1: #e6eef3;
+  --text-2: #a3b4c0;
+  --text-3: #7f93a1;
+
+  /* 语义色：品牌色只用冷色，暖色留给告警和火情数据 */
+  --accent: #5edbc0;      /* 主按钮、选中、正常、已巡查 */
+  --accent-hover: #8bebd6;
+  --accent-ink: #06241e;
+  --accent-soft: #163a36;
+  --info: #6cb6ff;        /* 进行中、规划中 */
+  --info-soft: #152c44;
+  --warn: #f2b45a;        /* 待核验、需人工决定 */
+  --warn-ink: #2a1a00;
+  --warn-soft: #3a2e14;
+  --warn-line: #4a3e26;
+  --danger: #ff9c8a;      /* 失败、断连、结束任务 */
+  --danger-strong: #ff7a66;
+  --danger-soft: #3e1f1a;
+  --danger-line: #5a3a34;
+
+  /* 字体与字号（最小 12px） */
+  --font-ui: Inter, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  --font-mono: "JetBrains Mono", Consolas, "Cascadia Mono", monospace;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 15px;
+  --fs-xl: 20px;
+
+  /* 圆角与间距 */
+  --radius-card: 10px;
+  --radius-ctrl: 8px;
+  --radius-sm: 6px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+
+  /* 外壳尺寸 */
+  --header-h: 48px;
+  --mission-w: clamp(300px, 24vw, 380px);
+  --rail-w: clamp(300px, 24vw, 440px);
+
+  --shadow-float: 0 12px 32px #00000080;
+}

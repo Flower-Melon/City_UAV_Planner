@@ -17,7 +17,7 @@ from .fly_to_point import _world_position
 from Web.utils.people_state import get_person_state
 from ..runtime.airsim_client import AirSimClient
 from ..runtime.airsim_state import WorldFrame, editor_log, vehicle_name
-from ..runtime.flight_control import FlightControl, vehicle_lock
+from ..runtime.flight_control import FlightControl, return_after_failure, vehicle_lock
 from ..utils.plan_flight_path import NoPathError, _clear_path, _flight_graph, _positive, _xyz, plan_flight_path
 from ..utils.select_UAV import _reserve_nearest_UAV
 
@@ -87,13 +87,19 @@ def _hold(flight, anchor):
         raise RuntimeError("挂箱或投递时无人机偏离悬停点超过0.75米")
 
 
+def _site_margins():
+    rules = _flight_graph().rules
+    return rules["gap_margin_m"] + rules["drone_radius_m"], rules["vertical_margin_m"]
+
+
 def _align(flight, target, approach, speed):
     """沿规划的最后一段原地下降并低速对位，不跨越未检查的障碍。"""
     flight.stop()
     actual = _position(flight)
     if math.dist(actual[:2], target[:2]) > 5.0 or abs(actual[2] - approach[2]) > 1.5:
         raise RuntimeError("无人机未到达投递点附近，停止投递")
-    if not _clear_path([actual, target], 1.0, 1.0):
+    # 与选落点使用同一净空标准，否则靠墙0.5～1米的合格落点会在飞到后才被拒绝。
+    if not _clear_path([actual, target], *_site_margins()):
         raise RuntimeError("投递末端对位路径与建筑净空冲突")
     flight.move_to(target, min(1.0, speed))
     _hold(flight, target)
@@ -101,9 +107,7 @@ def _align(flight, target, approach, speed):
 
 def _delivery_site(frame, start, requested, cap, speed, radius):
     """优先精确落点，再由近到远寻找同一地面附近可达的开阔投递点。"""
-    rules = _flight_graph().rules
-    horizontal = rules["gap_margin_m"] + rules["drone_radius_m"]
-    vertical = rules["vertical_margin_m"]
+    horizontal, vertical = _site_margins()
     offsets = [(0.0, 0.0)]
     if radius > 0:
         # 半米起步，避免病人仅因靠墙而被迫大幅偏移；所有点仍受原净空约束。
@@ -181,7 +185,9 @@ def deliver_medicine(drone_id, person_id, max_height, flight_speed=25.0, *, by_d
                 # 先确认挂箱升空段及投递点可达，再接管无人机。
                 ground = frame.ground_z(world)
                 pickup = (*world[:2], max(world[2], ground + 3.0))
-                if not _clear_path([world, pickup], 1.0, 1.0):
+                # 停机位可能就在楼顶，机身离楼面不足1米；跳过离开停机位的第一米，其余升空段照常核验。
+                liftoff = (*world[:2], min(world[2] + 1.0, pickup[2]))
+                if not _clear_path([liftoff, pickup], 1.0, 1.0):
                     raise RuntimeError("挂箱升空路径与建筑净空冲突")
                 target, hover, route = _delivery_site(frame, pickup, requested, cap, speed, _DELIVERY_RADIUS)
                 logger.info("药品投递落点已确定", extra={
@@ -221,7 +227,7 @@ def deliver_medicine(drone_id, person_id, max_height, flight_speed=25.0, *, by_d
                     flight.return_home(cap, speed)
                 except Exception as error:
                     raise RuntimeError(f"药品已投递，返航降落失败（{error}）") from error
-            except BaseException:
+            except BaseException as error:
                 if flight is not None:
                     try:
                         flight.stop()
@@ -234,7 +240,11 @@ def deliver_medicine(drone_id, person_id, max_height, flight_speed=25.0, *, by_d
                             delivery.command("reset")
                     except Exception:
                         pass
-                raise
+                failure = return_after_failure(flight, speed, error, lambda: logger.warning(
+                    "药品投递失败，正在返航", extra={"delivery_phase": "recovering", "failure": str(error)}))
+                if failure is error:
+                    raise
+                raise failure from error
             finally:
                 lock.release()
     finally:

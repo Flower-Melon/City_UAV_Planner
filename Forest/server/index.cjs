@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const { PATHS, loadEnv } = require('./config.cjs');
 const AirSim = require('./airsim.cjs');
 const Missions = require('./missions.cjs');
+const { ORDERED_IDS, FLEET_PROFILES } = require('./fleet-profiles.cjs');
 const SceneCamera = require('./scene-camera.cjs');
 const Fires = require('./fires.cjs');
 const { resolveReconImage } = require('./mission-store.cjs');
@@ -33,6 +34,10 @@ function resolveStaticFile(pathname) {
   if (pathname === '/index.html') return path.join(PATHS.webDir, 'index.html');
   if (/^\/(?:js\/[a-z-]+\.js|css\/[a-z-]+\.css|assets\/forest-map\.webp)$/.test(pathname)) {
     return path.join(PATHS.webDir, pathname.slice(1));
+  }
+  // 城市、森林共用的样式和脚本（12-19）：/shared/css|js/xxx → 仓库根 Shared/web/
+  if (/^\/shared\/(?:js\/[a-z-]+\.js|css\/[a-z-]+\.css)$/.test(pathname)) {
+    return path.join(PATHS.webDir, '..', '..', 'Shared', 'web', pathname.slice('/shared/'.length));
   }
   if (pathname === '/data/map/forest-roads.json') {
     return path.join(PATHS.mapDir, path.basename(pathname));
@@ -80,8 +85,13 @@ async function handle(req, res) {
         json(res, 200, sim.state);
         return;
       }
+      // 机型与满载弹量（只读）：网页左栏「可用机队」和右栏灭火弹余量用。
+      if (pathname === '/api/fleet/profiles') {
+        json(res, 200, { order: ORDERED_IDS, profiles: FLEET_PROFILES });
+        return;
+      }
       if (pathname === '/api/airsim/stream') {
-        sim.stream(url.searchParams.get('camera'), res);
+        sim.stream(url, res);
         return;
       }
       if (missions.resetting && pathname === '/api/fires') {

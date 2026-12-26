@@ -71,7 +71,9 @@ const ZONE_ALLOCATION_SYSTEM = `你是森林巡查多无人机任务分配器。
   * 专职各风险区的低空防漏检扫描复查（优先覆盖 Monitor 无明火背景区以防高空遮挡漏检，以及 High/Low 周边复查）。
 
 硬性要求：
-1. fires 中的每处火情目标（明火与烟雾统一按火点处置）必须在无人机可用弹药上限内分配给 can_extinguish=true 的灭火机（不要遗漏）。
+1. fires 中的火情目标（明火与烟雾统一按火点处置）分配给 can_extinguish=true 的灭火机，每架机分配的火点数绝不能超过它的 remaining_payload（1 枚弹只能扑灭 1 处火）。
+   - 火点数 ≤ overview_summary.total_remaining_payload 时，每处火都要分配，不要遗漏。
+   - 火点数 > total_remaining_payload 时，先按 High 优先、就近原则把弹派满，多出来的火点不要分配给任何无人机：系统会在灭火机打空后自动返航补弹，再出动处置剩余火点。请在 summary 里说明哪些火点留待补弹后处置。
 2. zones 中的每一个风险区（zone_0..zone_k）必须至少被分配给一架无人机执行低空防漏检复查，优先并行分工、均衡航点数。
 3. vehicle 只能选用 fleet 中的无人机编号且不得重复。
 
@@ -102,6 +104,7 @@ const BRIEFING_SYSTEM = `你是森林无人机巡查灭火系统的值班态势�
 2. summary（240字以内）：用 1 到 3 句概括当前局势进展（例如哪些火点已扑灭或正在处置、哪些风险区已完成复查、机队是在补弹还是返航/完成），避免机械罗列原始计数或重复上一轮已交代过且无变化的细节。
 3. next_focus（140字以内）：指出当前最需要留意或待确认的下一步重点（例如仍在处置中的火点、待低空防漏检的 Monitor/High 区、补弹再出动或返航落地情况），不要下达直接飞行控制指令。
 4. evidence：从 events 中挑选 1 到 4 个不同的整数事件 id 作为依据，且其中至少 1 个必须来自 trigger_ids。
+5. 火点数量、编号与状态一律以 current.incidents 为准。同一处火会在多张画面里被重复检出，不要从事件文字里的检出次数推算或声称"新增"火点；只有 current.incidents 里出现了新的火点编号，才能说有新增火点。
 
 输出格式：
 {
@@ -449,6 +452,7 @@ function zoneAllocationContext(mission, zones = [], fires = [], drones = []) {
       zone_count: zoneSummaries.length,
       detected_fires: fireSummaries.length,
       detected_smokes: mission.overview?.smoke_count ?? 0,
+      total_remaining_payload: fleet.reduce((s, d) => s + (d.can_extinguish ? d.remaining_payload : 0), 0),
     },
     zones: zoneSummaries,
     fires: fireSummaries,
@@ -468,6 +472,7 @@ function validateZoneAllocation(raw, context) {
   const claimedFires = new Set();
   const claimedZones = new Set();
   const entryMap = new Map();
+  const adjustments = []; // 12-21：超出余弹的火点不再整单作废，截掉后交给有空余弹的机或留待补弹
 
   for (const item of raw.assignments) {
     if (!item || typeof item !== 'object') throw Error('风险分区分配项必须为对象');
@@ -492,7 +497,9 @@ function validateZoneAllocation(raw, context) {
       }
     }
     if (validExt.length > drone.remaining_payload) {
-      throw Error(`${vehicle} 灭火火点数超过可用余弹 (${drone.remaining_payload})`);
+      const cut = validExt.splice(Math.max(0, drone.remaining_payload));
+      for (const fid of cut) claimedFires.delete(fid);
+      adjustments.push({ vehicle, payload: drone.remaining_payload, released: cut });
     }
 
     const validRev = [];
@@ -604,9 +611,21 @@ function validateZoneAllocation(raw, context) {
 
   if (!assignments.length) throw Error('风险分区分配方案未产生任何可执行任务');
 
+  const assignedFires = new Set(assignments.flatMap((a) => a.extinguish_incidents));
+  const pendingFires = (context.fires || []).map((f) => f.id).filter((id) => !assignedFires.has(id));
+  const notes = adjustments.map((a) => {
+    const moved = a.released.filter((id) => assignedFires.has(id));
+    const left = a.released.filter((id) => !assignedFires.has(id));
+    return `${a.vehicle} 余弹 ${a.payload}，超额火点 ${a.released.join('、')} 已截掉` +
+      (moved.length ? `，${moved.join('、')} 改派有余弹的灭火机` : '') +
+      (left.length ? `，${left.join('、')} 留待补弹后处置` : '');
+  });
   return {
     summary: clipText(raw.summary || '已完成高空风险分区灭火与低空防漏检任务分配', 220),
     assignments,
+    adjustments,
+    pending_fires: pendingFires,
+    note: notes.join('；'),
   };
 }
 

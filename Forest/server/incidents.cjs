@@ -28,10 +28,12 @@ function observe(m, _task, _camera, detections) {
         attempts: 0,
       };
       m.incidents.push(inc);
+      d.new_incident = true; // 12-21：复查事件按"已知/新增火点"计数，不再报检测框累计数
     } else if (d.kind === 'fire') {
       inc.kind = 'fire';
     }
     touched.add(inc);
+    d.incident_id = inc.id;
     inc.hits++;
     inc.misses = 0;
     inc.position = inc.position.map((n, i) => n + (d.position[i] - n) / inc.hits);

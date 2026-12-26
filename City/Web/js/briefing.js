@@ -96,18 +96,13 @@
       view.review.append(start, status);
       return;
     }
-    const open = action('审阅建议', () => {
+    const status = element('p', 'briefing-meta', '核对卡片中的证据和位置后确认派机。');
+    status.setAttribute('role', 'status');
+    const confirm = action('确认' + item.review, () => {
       view.manual = true;
-      const status = element('p', 'briefing-meta', '核对卡片中的证据和位置后确认派机。');
-      status.setAttribute('role', 'status');
-      const cancel = action('稍后决定', () => { view.review.replaceChildren(open); open.focus(); });
-      const confirm = action('确认' + item.review, () => void submit(status, confirm, cancel), 'briefing-confirm');
-      const buttons = element('div', 'briefing-actions');
-      buttons.append(confirm, cancel);
-      view.review.replaceChildren(status, buttons);
-      confirm.focus();
-    });
-    view.review.append(open);
+      void submit(status, confirm);
+    }, 'briefing-confirm');
+    view.review.append(status, confirm);
   }
 
   function showItem(key) {

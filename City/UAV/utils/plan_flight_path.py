@@ -140,6 +140,18 @@ def _buildings():
         return _Buildings(json.load(source)["features"])
 
 
+def clearance_height(start, end, minimum):
+    """返回两点直飞时高出沿途楼顶8米的世界高度，不低于minimum。"""
+    roof_map = _buildings()
+    path = LineString([start, end]) if start != end else Point(start)
+    area = path.buffer(4)
+    for item in roof_map.tree.query(area, predicate='intersects'):
+        top = roof_map.tops[int(item)]
+        if top is not None:
+            minimum = max(minimum, float(top) + 8)
+    return minimum
+
+
 def _clear_path(points, horizontal, vertical):
     return all(
         _buildings().obstruction(a, b, horizontal, vertical) is None

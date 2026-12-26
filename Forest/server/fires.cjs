@@ -206,6 +206,22 @@ module.exports = class Fires {
   }
 
   // Only the simulation adapter can compare a reported location with world entities.
+  // 第 6 步（12-20）：投放灭火弹前认领最近的火点（35 m 内），从清单移除；UE 侧由 forestuav.fx extinguish 渐灭。
+  // 投放失败时调用 forgetSync() 让下次读取重新与 UE 对齐。
+  claimNearest(position, sim) {
+    return this.serialize(async () => {
+      await this.ensureSynced(sim);
+      const distance = (p) => Math.hypot(position[0] - p.position[0], position[1] - p.position[1]);
+      const nearest = this.list()
+        .filter((p) => distance(p) < 35)
+        .sort((a, b) => distance(a) - distance(b))[0];
+      if (nearest) this.items.delete(nearest.id);
+      return nearest ?? null;
+    });
+  }
+  forgetSync() {
+    this.syncedSession = null;
+  }
   resolveEffect(position, sim) {
     return this.serialize(async () => {
       await this.ensureSynced(sim);

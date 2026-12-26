@@ -5,6 +5,7 @@
   const form = $('llm-form'), input = $('llm-instruction'), submit = $('llm-submit');
   const followupForm = $('llm-followup-form'), followupInput = $('llm-followup-input');
   const followupSubmit = $('llm-followup-submit'), newTask = $('llm-new-task');
+  const nextRound = $('llm-next-round'), archiveButton = $('llm-archive');
   const status = $('llm-status'), clarification = $('llm-clarification');
   const followupInstruction = $('llm-followup-instruction'), choices = $('llm-choices');
   const scopePanel = $('llm-scope'), scopeStart = $('llm-scope-start'), scopeEdit = $('llm-scope-edit');
@@ -14,6 +15,7 @@
   let pending = false, conversation = [], previousTurn = null;
   let needsClarification = false, preview = null;
   let checking = true, flying = false, mission = null, pollTimer;
+  let archivable = false, archiving = false;
   let resetting = false, resetFailed = false, generation = 0, planningController = null;
   $('llm-image-close').onclick = () => $('llm-image-dialog').close();
 
@@ -34,6 +36,9 @@
     modelSelect.disabled = modelLocked || !modelBackend;
     modelSelect.setAttribute('aria-busy', String(modelPending));
     modelRetry.disabled = modelLocked;
+    nextRound.hidden = !mission || !(archivable || archiving) || resetting || resetFailed;
+    archiveButton.disabled = archiving || pending || modelPending;
+    archiveButton.textContent = archiving ? '正在归档…' : '归档并开始新一轮';
     newTask.hidden = false;
     newTask.disabled = resetting || modelPending;
     newTask.textContent = resetting ? '正在复位…' : pending || flying ? '结束并复位' : '全局复位';
@@ -140,6 +145,8 @@
     const wasResetting = resetting;
     resetting = !!data.resetting;
     resetFailed = !!data.reset_error;
+    archivable = !!data.archivable;
+    if (data.standby) window.dispatchEvent(new CustomEvent('mission:standby', {detail: data.standby}));
     if (resetting) {
       setStatus('busy', '正在终止后台任务并复位全部无人机，请稍候…'); controls(); return;
     }
@@ -151,6 +158,15 @@
       clearTask();
       window.dispatchEvent(new Event('mission:reset'));
       setStatus('idle', '后台任务已终止，无人机已复位，可以输入新任务。');
+      controls();
+      if (!$('llm-panel').hidden) input.focus();
+      return;
+    }
+    if (data.archived && !data.execution && !pending && form.hidden) {
+      clearTask();
+      window.dispatchEvent(new CustomEvent('mission:reset', {detail: {archived: true}}));
+      setStatus('idle', '上一轮已归档，可在“历史输出”查看。' +
+        (data.standby?.length ? `${data.standby.join('、')} 保持悬停，新一轮会接着用。` : '') + '请输入新任务。');
       controls();
       if (!$('llm-panel').hidden) input.focus();
       return;
@@ -171,8 +187,8 @@
         '巡查机已返航，正在完成照片分析。' : mission.tasks.some(task => task.monitor.status === 'flying')
           ? '人员巡查进行中 · 车辆监测等待监控机就位。' : '人员巡查与车辆监测正在进行。',
         completed: '搜索已完成 · 巡查机已返航降落，监控机保持高空悬停。',
-        failed: '任务执行失败。' + (mission.tasks.find(task => task.error)?.error || rescues.find(rescue => rescue.error)?.error ||
-          responses.find(response => response.error)?.error || '')};
+        failed: '任务执行失败。' + (mission.tasks.find(task => task.error)?.error || rescues.find(rescue => rescue.error && !rescue.superseded)?.error ||
+          responses.find(response => response.error && !response.superseded)?.error || '')};
       if (mission.coverage) {
         messages.running = mission.coverage.edges.every(edge => edge.status === 'covered')
           ? '道路取证已完成 · 正在完成返航与照片分析。' : '多区域联合巡查正在执行。';
@@ -194,9 +210,11 @@
       if (rescues.some(rescue => rescue.status === 'returning') ||
           responses.some(response => response.status === 'responding' && response.phase === 'returning'))
         messages.running = '任务执行中 · 无人机正在返航降落。';
+      if ([...rescues, ...responses].some(action => action.status === 'recovering'))
+        messages.running = '派机任务执行失败 · 无人机正在自动返航。';
       if (mission.traffic?.active && ['completed', 'failed'].includes(mission.status))
         messages[mission.status] += mission.traffic.ground?.active && !mission.tasks.some(task => task.monitor.status === 'hovering')
-          ? ' 路口探头继续监测超速，可结束并复位。' : ' 车辆监测继续运行，可结束并复位。';
+          ? ' 路口探头继续监测超速，可归档并开始新一轮。' : ' 车辆监测继续运行，可归档并开始新一轮。';
       const pursuit = mission.traffic?.pursuit;
       const pursuitMessage = {preparing: '正在调度追踪机队。',
         tracking: pursuit?.target?.intercept_state === 'braking' ? '异常车辆正在减速停车。' : '无人机正在协同追踪车辆。',
@@ -227,7 +245,7 @@
       if (current !== generation) return;
       checking = true; controls(); setStatus('error', `无法确认执行状态：${error.message} 正在重试。`);
     }
-    if (checking || flying || resetting) pollTimer = setTimeout(pollMission, 1000);
+    if (checking || flying || resetting || mission && !archivable) pollTimer = setTimeout(pollMission, 1000);
     return snapshot;
   }
 
@@ -395,6 +413,29 @@
         setStatus('error', '未收到复位完成确认，请重试复位。');
       }
     } finally { controls(); }
+  };
+  archiveButton.onclick = async () => {
+    if (archiving || resetting) return;
+    const current = ++generation;
+    clearTimeout(pollTimer);
+    archiving = true;
+    controls();
+    let failure = null;
+    try {
+      const data = await missionRequest('/api/llm/archive', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+      });
+      if (current === generation) showMission(data);
+    } catch (error) {
+      failure = error.statusCode === 404 ? '后台仍是旧版本，请重启网页服务并刷新页面。' : error.message;
+    } finally {
+      archiving = false;
+      controls();
+    }
+    if (failure && current === generation) {
+      await pollMission(false);
+      if (mission) setStatus('error', `归档未完成：${failure}`);
+    }
   };
   for (const event of ['vehicle-pursuit:change', 'mission:action']) {
     window.addEventListener(event, () => { if (!resetting) void pollMission(); });

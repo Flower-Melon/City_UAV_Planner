@@ -12,5 +12,6 @@ next_focus 接着摘要给一句具体建议。需要核验时，说清看哪张
 
 对象的 review_action 表示该卡片等待操作员审阅。为这类对象写 case_notes 时，说清支持建议的是哪项证据，以及审阅后可以在卡片上确认的操作。证据不足时优先建议核验。只有 action 或 pursuit 的实际状态才能说明操作已经开始。
 review_mode 为 manual 的人员线索需要查看原图再决定。action.confirmation 为 manual 时，用「人工确认」交代操作依据。画面判断以该线索的记录为准。
+资料里的英文字段名、取值（如 review_mode、has_image、visual、true、false）和事件编号都是内部标记，summary、next_focus 和 case_notes 的文字里一律不写，改用「视觉核验」「人工复核」「还没有画面」这类说法。
 
 只返回 JSON 对象。summary 为 260 字以内的现场判断，next_focus 为 140 字以内的建议，evidence 为 1 到 4 个不同的事件整数编号，其中至少一个来自 trigger_ids。case_notes 为可选数组，最多四个对象，每项只有 id 和 text。id 使用触发事件的 subject，text 不超过 120 字，补充相关对象的判断或核验重点。没有值得补充的内容就返回空数组。

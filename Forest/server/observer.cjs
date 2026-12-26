@@ -29,6 +29,36 @@ function validCamera(camera) {
   );
 }
 
+// 12-21：友机剔除。拍照时 bridge 同时记下其他无人机位置（camera.others），
+// 把每架友机投到画面上，凡检出框落在友机像素范围内的一律剔除（机身红色部件和挂弹会被 YOLO + 火焰色当成火）。
+const FRIENDLY_RADIUS_M = 3.0; // 机身半径 + 机腹下 0.5 m 挂弹 + 约 2 m 位姿误差余量（12-21 PIE 实拍偏差 33 px@40 m）
+const FRIENDLY_MIN_PX = 10;
+function friendlyPixel(other, camera) {
+  const depth = other.z - camera.cz; // NED：向下为正，友机须在相机下方才拍得到
+  if (!(depth > 0.5)) return null;
+  const yaw = (camera.yaw_deg * Math.PI) / 180;
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const horizontal = Math.tan(((camera.fov_deg || 90) * Math.PI) / 360);
+  const vertical = (horizontal * camera.height) / camera.width;
+  const rx = other.x - camera.cx, ry = other.y - camera.cy;
+  const forward = (rx * c + ry * s) / depth, right = (-rx * s + ry * c) / depth;
+  const u = (right / horizontal + 1) / 2, v = (1 - forward / vertical) / 2;
+  const radiusPx = Math.max(FRIENDLY_MIN_PX, (FRIENDLY_RADIUS_M / (depth * horizontal)) * (camera.width / 2));
+  return { u, v, radiusPx, depth };
+}
+function friendlyMaskFor(d, camera) {
+  for (const other of Array.isArray(camera?.others) ? camera.others : []) {
+    const p = friendlyPixel(other, camera);
+    if (!p) continue;
+    const W = camera.width, H = camera.height;
+    const [x0, y0, x1, y1] = Array.isArray(d.bbox) && d.bbox.length === 4 ? d.bbox : [d.point[0], d.point[1], d.point[0], d.point[1]];
+    const px = Math.min(Math.max(p.u, x0), x1), py = Math.min(Math.max(p.v, y0), y1);
+    const dist = Math.hypot((px - p.u) * W, (py - p.v) * H);
+    if (dist <= p.radiusPx) return { name: other.name, dist_px: Math.round(dist), radius_px: Math.round(p.radiusPx), depth_m: Math.round(p.depth * 10) / 10 };
+  }
+  return null;
+}
+
 function projectCorner(u, v, camera) {
   const direct = pixelToWorld(u, v, camera);
   if (direct) return direct;
@@ -124,7 +154,16 @@ class Observer {
         ) {
           throw Error('识别结果坐标无效');
         }
-        const projectedDetections = result.detections
+        const masked = [];
+        const kept = result.detections.filter((d) => {
+          const hit = friendlyMaskFor(d, camera);
+          if (hit) masked.push({ ...hit, kind: d.class_name, confidence: d.confidence, point: d.point });
+          return !hit;
+        });
+        if (masked.length) {
+          console.log(`[observer] ${frame}${missionId ? ' @' + missionId : ''} 剔除友机检出 ${JSON.stringify(masked)}`);
+        }
+        const projectedDetections = kept
           .map((d) => ({
             id: d.id || null,
             kind: d.class_name.toLowerCase(),
@@ -286,3 +325,4 @@ class Observer {
   }
 }
 module.exports = Observer;
+module.exports.friendlyMaskFor = friendlyMaskFor;

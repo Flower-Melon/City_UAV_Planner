@@ -27,6 +27,8 @@ class MissionBriefing:
                 ensure_ascii=False
             )}],
             temperature=0,
+            # 研判只需归纳现有记录；默认的深度思考耗时20～39秒，接近超时。
+            reasoning={"effort": "minimal"},
             text={"format": {"type": "json_object"}},
             store=False,
         )

@@ -23,7 +23,7 @@
   const personActions = {patient: {route: 'deliver', label: '派机送药'}, armed_person: {route: 'subdue', label: '派机处置'}};
   const personPhases = {queued: '等待调度', selecting: '正在选机', planning: '正在规划航线',
     loading: '正在起飞挂载药箱', en_route: '正在飞往现场', delivering: '正在投递药品',
-    treating: '正在现场处置', returning: '正在返航'};
+    treating: '正在现场处置', returning: '正在返航', recovering: '任务失败，正在返航'};
   const vehicleBehaviors = {speeding: '超速行驶', wrong_way: '逆向行驶', mixed: '混合行为'};
   const pursuitPhases = {preparing: '正在调度', tracking: '追踪中', returning: '正在返航'};
   const sceneKind = $('scene-kind');
@@ -249,6 +249,12 @@
     }
     void pollJob(operation);
   }
+  // 告诉机队列表这架正在执行哪种手动派机，巡查任务之外的派机也能显示角色。
+  function reportFlight(operation, active) {
+    if (operation.drone_id) window.dispatchEvent(new CustomEvent('abnormal:flight', {detail: {
+      drone: operation.drone_id, role: active ? operation.route === 'deliver' ? '送药机' : '处置机' : null,
+      returning: active && ['returning', 'recovering'].includes(operation.phase)}}));
+  }
   async function pollJob(operation) {
     const {route, data} = operation;
     const personAction = isPersonAction(route);
@@ -261,15 +267,18 @@
           operation.drone_id = job.drone_id;
           controls();
           const drone = job.drone_id ? `${job.drone_id} ` : '';
-          const phase = job.phase === 'returning'
+          reportFlight(operation, true);
+          const phase = job.phase === 'recovering' ? `任务失败，${drone}正在自动返航：${job.failure || '原因待确认'}`
+            : job.phase === 'returning'
             ? `${route === 'deliver' ? '药品已投递' : '处置已完成'}，${drone}正在返航`
             : drone + personPhases[job.phase];
-          message(`${data.target_id} · ${phase}。`);
+          message(`${data.target_id} · ${phase}。`, job.phase === 'recovering');
         }
-        setTimeout(() => pollJob(operation), personAction && !['en_route', 'delivering', 'treating', 'returning'].includes(job.phase) ? 300 : 800);
+        setTimeout(() => pollJob(operation), personAction && !['en_route', 'delivering', 'treating', 'returning', 'recovering'].includes(job.phase) ? 300 : 800);
         return;
       }
       if (personAction) {
+        reportFlight(operation, false);
         const result = job.status === 'completed' ? `${route === 'deliver' ? '药品已投递' : '持刀人员已制服'}，无人机已返航降落。`
           : `操作失败：${job.error}`;
         message(`${data.target_id} · ${result}`, job.status !== 'completed');

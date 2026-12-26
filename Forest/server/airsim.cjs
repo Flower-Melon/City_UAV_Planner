@@ -2,25 +2,17 @@
 
 const {spawn} = require('node:child_process');
 const {createInterface} = require('node:readline');
-const {setTimeout: delay} = require('node:timers/promises');
 const path = require('node:path');
 const {loadEnv, resolvePython} = require('./config.cjs');
 const ForestVideo = require('./forest-video.cjs');
 
-const FRAME_INTERVAL_MS = 1000 / 15;
-const NATIVE_STARTUP_GRACE_MS = 350;
-const NATIVE_FRAME_TIMEOUT_MS = 1000;
-
 module.exports = class AirSim {
   constructor(root, onEvent) {
     this.root = root; this.onEvent = onEvent;
-    this.pending = new Map(); this.sources = new Map(); this.sequence = 0; this.session = 0;
+    this.pending = new Map(); this.clients = new Set(); this.sequence = 0; this.session = 0;
     this.state = {connected: false, drones: []};
     this.video = new ForestVideo((name, jpeg, time) => {
-      const source = this.sources.get(name);
-      if (!source?.size || !this.state.connected || this.closing) return;
-      source.nativeAt = performance.now();
-      this.broadcast(source, jpeg, time, 'ue');
+      if (!this.closing) this.broadcast(name, jpeg, time);
     });
   }
   open() {
@@ -77,76 +69,59 @@ module.exports = class AirSim {
     }
     if (!this.closing) this.timer = setTimeout(() => void this.update(), this.state.connected ? 300 : 1400);
   }
-  stream(name, response) {
-    if (!this.state.drones.some(drone => drone.name === name)) { response.writeHead(404).end(); return; }
+  // 画面流：一条连接合并传多架（cameras=A,B,C，每帧带 X-Drone 头），浏览器对同一地址最多 6 个连接，
+  // 逐架开流会挤掉状态轮询。画面只来自 UE 内 ForestUAV 插件；连接断开或无人看时 UE 不采集。
+  // 每个连接只保留最新帧：上一帧还没写出就丢掉，避免积压延迟。
+  stream(url, response) {
+    const names = (url.searchParams.get('cameras') || url.searchParams.get('camera') || '').split(',').filter(Boolean);
+    if (!names.length || names.length > 32 || names.some(name => name.length > 64 || /[^\w.-]/.test(name))) {
+      response.writeHead(400, {'Content-Type': 'application/json; charset=utf-8'});
+      response.end(JSON.stringify({error: '无效的无人机名称'}));
+      return;
+    }
     response.writeHead(200, {'Content-Type': 'multipart/x-mixed-replace; boundary=uavframe',
       'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no'});
     response.flushHeaders();
-    let set = this.sources.get(name);
-    if (!set) { set = new Set(); this.sources.set(name, set); }
-    set.add(response);
-    response.on('close', () => {
-      set.delete(response);
-      if (!set.size) this.updateVideoSubscriptions();
-    });
-    if (set.size === 1) this.updateVideoSubscriptions();
-    if (set.size === 1 && !set.running) void this.capture(name, set);
+    const fps = url.searchParams.get('fps');
+    const client = {response, cameras: new Set(names), busy: false, dropped: 0,
+      mode: url.searchParams.get('mode') === 'off' ? 'off' : 'capture',
+      fps: fps === null ? 30 : Math.max(0, Math.min(120, Number(fps) || 0)),
+      width: Math.max(0, Math.min(1920, Number(url.searchParams.get('width')) || 0))};
+    this.clients.add(client);
+    response.on('close', () => { this.clients.delete(client); this.updateVideoSubscriptions(); });
+    this.updateVideoSubscriptions();
   }
+  // 所有连接要看的无人机合成一份机单交给 UE 轮换；fps 取最大（任一为 0 即每帧），宽度取最大。
   updateVideoSubscriptions() {
-    this.video.subscribe([...this.sources].filter(([, source]) => source.size).map(([name]) => name));
+    const clients = [...this.clients].filter(client => !client.response.destroyed);
+    const drones = [...new Set(clients.flatMap(client => [...client.cameras]))].sort();
+    if (!drones.length || this.closing) { this.video.subscribe(null); return; }
+    const fps = clients.some(client => client.fps === 0) ? 0 : Math.max(...clients.map(client => client.fps));
+    const width = Math.max(0, ...clients.map(client => client.width));
+    const mode = clients.some(client => client.mode === 'capture') ? 'capture' : 'off';
+    this.video.subscribe({drones, fps, width, mode});
   }
-  broadcast(source, jpeg, time, transport) {
+  broadcast(name, jpeg, time) {
     const header = Buffer.from(
       `--uavframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n` +
-      `X-Frame-Time: ${time}\r\nX-Video-Source: ${transport}\r\n\r\n`
+      `X-Drone: ${encodeURIComponent(name)}\r\nX-Frame-Time: ${time}\r\nX-Sent-Time: ${Date.now()}\r\n` +
+      `X-Video-Source: ue\r\n\r\n`
     );
     const part = Buffer.concat([header, jpeg, Buffer.from('\r\n')]);
-    for (const response of source) {
-      if (!response.destroyed && !response.writableNeedDrain) response.write(part);
-    }
-  }
-  async capture(name, set) {
-    set.running = true;
-    let cameraSession;
-    const nativeActive = () => performance.now() - (set.nativeAt ?? -Infinity) < NATIVE_FRAME_TIMEOUT_MS;
-    try {
-      await delay(NATIVE_STARTUP_GRACE_MS);
-      while (set.size && this.state.connected && !this.closing) {
-        if (nativeActive()) {
-          await delay(FRAME_INTERVAL_MS);
-          continue;
-        }
-        if (![...set].some(res => !res.destroyed && !res.writableNeedDrain)) {
-          await delay(FRAME_INTERVAL_MS);
-          continue;
-        }
-        const start = performance.now();
-        const session = this.session;
-        let frame;
-        try {
-          frame = await this.request('camera', {name, configure: cameraSession !== session});
-        } catch (error) {
-          if (nativeActive()) continue;
-          throw error;
-        }
-        if (session !== this.session || !set.size || this.closing) continue;
-        cameraSession = session;
-        if (!nativeActive()) {
-          this.broadcast(set, Buffer.from(frame.jpeg, 'base64'), frame.time, 'airsim');
-        }
-        await delay(Math.max(0, FRAME_INTERVAL_MS - (performance.now() - start)));
+    for (const client of this.clients) {
+      if (!client.cameras.has(name) || client.response.destroyed) continue;
+      if (client.busy) { client.dropped++; continue; }
+      if (!client.response.write(part)) {
+        client.busy = true;
+        client.response.once('drain', () => { client.busy = false; });
       }
-    } catch { /* The browser reconnects after a stream ends. */ }
-    finally {
-      this.sources.delete(name);
-      if (!this.closing) this.updateVideoSubscriptions();
-      for (const res of set) res.end();
     }
   }
   close() {
     this.closing = true; clearTimeout(this.timer);
-    this.video.subscribe([]);
-    for (const set of this.sources.values()) for (const res of set) res.destroy();
+    this.video.subscribe(null);
+    for (const client of this.clients) client.response.destroy();
+    this.clients.clear();
     this.child?.stdin.end();
   }
 };

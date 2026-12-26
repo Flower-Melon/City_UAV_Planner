@@ -8,7 +8,7 @@ const PythonRuntime = require('./python.cjs');
 const {MissionFeed, zoneDirectoryName, createMissionDirectory, missionDirectoryName, writeJson, writeMissionRecord} = require('./briefing.cjs');
 const FLIGHT_TASKS = require('../js/airsim.js');
 const TERMINAL = new Set(['completed', 'failed']);
-const ACTIVE_PERSON_ACTION = new Set(['queued', 'dispatching', 'delivering', 'responding', 'returning']);
+const ACTIVE_PERSON_ACTION = new Set(['queued', 'dispatching', 'delivering', 'responding', 'returning', 'recovering']);
 const PERSON_ID = /^(patient|armed_person)_[0-9]+$/;
 const JOINT_SEARCH_LIMIT = 5;
 const RESPONSE_RESERVE = 4;
@@ -124,7 +124,7 @@ function monitoredTargets(tasks) {
 
 // 多区域巡查由路口超速记录触发高空监控。
 class MissionExecutor {
-  constructor({root, runtime, timeoutMs = 15000, visionPollMs = 500, onChange = () => {}}) {
+  constructor({root, runtime, timeoutMs = 15000, visionPollMs = 500, onChange = () => {}, standby = []}) {
     this.root = root;
     this.runtime = runtime;
     this.timeoutMs = timeoutMs;
@@ -148,6 +148,8 @@ class MissionExecutor {
     this.pursuit = null;
     this.pursuitFrames = new Map();
     this.pursuitPromise = null;
+    // 上一轮归档后仍在悬停的监控机，新一轮优先接着用。
+    this.standby = standby;
     this.onChange = onChange;
   }
 
@@ -158,6 +160,44 @@ class MissionExecutor {
     if (this.starting || this.uncertain || this.trafficActive || this.pursuitActive || this.personActionsActive ||
         this.mission && !TERMINAL.has(this.mission.status))
       throw requestError('已有搜索任务正在执行或等待确认，请先查看进度。', 409);
+  }
+
+  // 本轮还不能归档的原因；可以归档时返回空字符串。
+  archiveBlocker() {
+    if (!this.mission || this.starting || !TERMINAL.has(this.mission.status)) return '本轮巡查还没有结束。';
+    if (this.uncertain) return '无人机执行状态未确认，请使用全局复位。';
+    if (this.personActionsActive) return '送药或处置还没有结束。';
+    if (this.pursuitActive) return '车辆追踪还没有结束。';
+    if (this.targets.some(target => target.pending_visual_reviews > 0)) return '线索照片正在核验，请稍候。';
+    if (this.mission.tasks.some(task => task.monitor.status === 'flying')) return '监控机正在转场，请稍候。';
+    return '';
+  }
+
+  // 停止本轮车辆监测，返回仍在空中的监控机；飞机保持悬停。
+  async archive(fleet) {
+    if (this.groundTraffic?.active) {
+      Object.assign(this.groundTraffic, {active: false, status: 'stopped'});
+      this.runtime.cancel(this.groundTraffic.channel);
+    }
+    await Promise.allSettled([...this.trafficSessions.keys()].map(id => this.stopTraffic(id)));
+    const monitors = this.mission.tasks.filter(task => task.monitor.status === 'hovering')
+      .map(task => ({drone_id: task.monitor.drone_id, zone_id: task.target.zone_id, position_m: task.monitor.position_m}));
+    return this.airborneStandby(fleet, [...monitors, ...this.standby]);
+  }
+
+  // 追踪返航、复位或重新 Play 后已落地的不再算悬停监控机。
+  airborneStandby(fleet, monitors = this.standby) {
+    const airborne = new Set((Array.isArray(fleet) ? fleet : []).filter(drone => drone.airborne === true).map(drone => drone.name));
+    return monitors.filter(monitor => airborne.has(monitor.drone_id));
+  }
+
+  // 取一架悬停监控机：优先同一区域，其次离目标最近。
+  takeStandby(zoneId, center) {
+    const distance = ({zone_id, position_m}) => zone_id === zoneId ? -1 :
+      center ? Math.hypot(position_m[0] - center[0], position_m[1] - center[1]) : 0;
+    const chosen = [...this.standby].sort((a, b) => distance(a) - distance(b))[0];
+    this.standby = this.standby.filter(monitor => monitor !== chosen);
+    return chosen?.drone_id ?? null;
   }
 
   validate(plan) {
@@ -203,8 +243,10 @@ class MissionExecutor {
         throw requestError('持续监控区域必须属于本次巡查范围。', 400);
       const fleet = await this.runtime.request('fleet', {idle_only: joint}, {channel: 'fleet', timeoutMs: this.timeoutMs});
       const available = new Set(Array.isArray(fleet) ? fleet.filter(drone => drone.available === true).map(drone => drone.name) : []);
-      if (!joint && available.size < 2)
-        throw requestError('区域搜索和高空监控至少需要两架可用无人机，请稍后重试。', 409);
+      this.standby = this.airborneStandby(fleet);
+      if (!joint && available.size < (this.standby.length ? 1 : 2))
+        throw requestError(this.standby.length ? '区域搜索至少需要一架待命无人机，请稍后重试。' :
+          '区域搜索和高空监控至少需要两架可用无人机，请稍后重试。', 409);
       if (joint && !availableFleet(fleet).length)
         throw requestError('联合巡查至少需要一架位置已确认的待命无人机。', 409);
       tasks.forEach((task, index) => { task.task_id = `task_${index + 1}`; });
@@ -267,9 +309,7 @@ class MissionExecutor {
       for (const task of this.mission.tasks) if (task.status === 'queued') {
         task.status = 'skipped'; task.vision.status = 'skipped'; task.monitor.status = 'skipped';
       }
-      this.mission.status = this.mission.error_type || this.mission.tasks.some(task => task.status !== 'completed') ||
-        this.mission.rescues.some(rescue => rescue.status !== 'delivered') ||
-        this.mission.responses.some(response => response.status !== 'resolved') ? 'failed' : 'completed';
+      this.mission.status = this.missionOutcome();
       this.mission.finished_at = new Date().toISOString();
       try { writeMissionRecord(this.root, this.mission); }
       catch (error) {
@@ -278,6 +318,18 @@ class MissionExecutor {
       }
       this.changed();
     }
+  }
+
+  missionOutcome() {
+    // 失败后已重新派机的旧记录不再计入结果。
+    return this.mission.error_type || this.mission.tasks.some(task => task.status !== 'completed') ||
+      this.mission.rescues.some(rescue => !rescue.superseded && rescue.status !== 'delivered') ||
+      this.mission.responses.some(response => !response.superseded && response.status !== 'resolved') ? 'failed' : 'completed';
+  }
+
+  // 巡查结束后才派出的救援或处置，完成时更新任务结果。
+  settlePersonAction() {
+    if (this.mission.finished_at && !this.closed && !this.personActionsActive) this.mission.status = this.missionOutcome();
   }
 
   async waitForPersonActions() {
@@ -356,7 +408,7 @@ class MissionExecutor {
         void this.watchGroundTraffic(regions, this.groundTraffic);
       } else {
         first.status = 'running';
-        singleMonitor = this.startMonitor(first, 0, null);
+        singleMonitor = this.startMonitor(first, 0, this.takeStandby(first.target.zone_id));
         await singleMonitor.selected;
         if (this.closed || this.uncertain) throw Error('任务已停止，未启动区域巡查。');
       }
@@ -452,6 +504,21 @@ class MissionExecutor {
 
   async dispatchTriggeredMonitors(ground) {
     if (!ground.pending.size || this.uncertain || this.pursuitActive) return;
+    const launch = (task, name) => {
+      ground.pending.delete(task);
+      ground.monitorAircraft.add(name);
+      const monitor = this.startMonitor(task, task.task_id, name);
+      void monitor.selected.catch(() => {});
+      void monitor.completed.then(error => {
+        if (error && !task.monitor.drone_id && !error.uncertain) ground.monitorAircraft.delete(name);
+      });
+    };
+    for (const task of [...ground.pending]) {
+      const name = this.takeStandby(task.target.zone_id, task.search_center_m);
+      if (!name) break;
+      launch(task, name);
+    }
+    if (!ground.pending.size) return;
     const fleet = await this.runtime.request('fleet', {idle_only: true}, {channel: 'fleet', timeoutMs: this.timeoutMs});
     if (!ground.active || this.closed || this.uncertain || this.pursuitActive) return;
     const idle = availableFleet(fleet).filter(drone => !ground.monitorAircraft.has(drone.name) &&
@@ -465,13 +532,7 @@ class MissionExecutor {
       candidates.sort((a, b) => distance(a) - distance(b) || a.name.localeCompare(b.name));
       const drone = candidates.shift();
       slots -= 1;
-      ground.pending.delete(task);
-      ground.monitorAircraft.add(drone.name);
-      const monitor = this.startMonitor(task, task.task_id, drone.name);
-      void monitor.selected.catch(() => {});
-      void monitor.completed.then(error => {
-        if (error && !task.monitor.drone_id && !error.uncertain) ground.monitorAircraft.delete(drone.name);
-      });
+      launch(task, drone.name);
     }
   }
 
@@ -1018,7 +1079,10 @@ class MissionExecutor {
         person_id: response.person_id, flight: this.mission.settings.tasks.response
       }, {channel, timeoutMs: 0, onEvent: event => {
         if (event?.type === 'drone_selected') assign(event.drone_id);
-        if (event?.type === 'response_phase' &&
+        if (event?.type === 'response_phase' && event.phase === 'recovering') {
+          Object.assign(response, {status: 'recovering', phase: 'recovering', error: event.failure});
+          this.changed();
+        } else if (event?.type === 'response_phase' &&
             ['approaching', 'threat', 'following', 'confronting', 'netting', 'returning', 'resolved'].includes(event.phase)) {
           response.phase = event.phase;
           if (event.phase === 'returning') this.changed();
@@ -1036,6 +1100,7 @@ class MissionExecutor {
         error_type: error.errorType || error.name, error: error.message});
     } finally {
       this.runtime.cancel(channel);
+      this.settlePersonAction();
       this.changed();
     }
   }
@@ -1086,6 +1151,10 @@ class MissionExecutor {
           rescue.status = 'returning';
           this.changed();
         }
+        if (event?.type === 'delivery_phase' && event.phase === 'recovering') {
+          Object.assign(rescue, {status: 'recovering', error: event.failure});
+          this.changed();
+        }
         if (event?.type === 'patient_position_selected') {
           if (!Array.isArray(event.target_position) || event.target_position.length !== 3 || !event.target_position.every(Number.isFinite))
             throw Error('执行端返回的病人真实位置无效。');
@@ -1104,6 +1173,7 @@ class MissionExecutor {
         error_type: error.errorType || error.name, error: error.message});
     } finally {
       this.runtime.cancel(channel);
+      this.settlePersonAction();
       this.changed();
     }
   }
@@ -1176,11 +1246,13 @@ class LlmController {
     this.resetError = null;
     this.resetCompleted = false;
     this.resetPromise = null;
+    this.archiving = false;
+    this.archived = false;
     this.closed = false;
   }
 
-  makeExecutor(root, timeoutMs) {
-    return new MissionExecutor({root, runtime: this.runtime, timeoutMs, onChange: executor => {
+  makeExecutor(root, timeoutMs, standby = []) {
+    return new MissionExecutor({root, runtime: this.runtime, timeoutMs, standby, onChange: executor => {
       if (this.briefingQueued) return;
       this.briefingQueued = true;
       queueMicrotask(() => {
@@ -1193,7 +1265,7 @@ class LlmController {
   start() { this.runtime.start(); }
 
   startVehiclePursuit(target, flight) {
-    if (this.resetting || this.planning || this.closed) throw requestError('正在规划、复位或停止，请稍后重试。', 409);
+    if (this.resetting || this.archiving || this.planning || this.closed) throw requestError('正在规划、归档、复位或停止，请稍后重试。', 409);
     return this.executor.startPursuit(target, flightSettings(flight).tasks.pursuit);
   }
 
@@ -1211,10 +1283,11 @@ class LlmController {
         person_id: target.id, flight: settings
       }, {channel, timeoutMs: 0, onEvent: event => {
         if (event?.type === 'drone_selected') onProgress?.('planning', event.drone_id);
-        if (event?.type === 'delivery_phase') onProgress?.(event.phase);
+        if (event?.type === 'delivery_phase') onProgress?.(event.phase, null, event.failure);
         if (event?.type === 'response_phase') {
-          const phase = {approaching: 'en_route', netting: 'treating', returning: 'returning'}[event.phase];
-          if (phase) onProgress?.(phase);
+          const phase = {approaching: 'en_route', netting: 'treating', returning: 'returning',
+            recovering: 'recovering'}[event.phase];
+          if (phase) onProgress?.(phase, null, event.failure);
         }
       }});
       if (result?.person_id !== target.id || result?.[delivery ? 'delivered' : 'resolved'] !== true || result.returned !== true)
@@ -1231,7 +1304,45 @@ class LlmController {
   snapshot() {
     return {execution: this.executor.status(), plan: this.plan && structuredClone(this.plan),
       starting: this.executor.starting, uncertain: this.executor.uncertain,
-      resetting: this.resetting, reset_error: this.resetError, reset_completed: this.resetCompleted};
+      resetting: this.resetting, reset_error: this.resetError, reset_completed: this.resetCompleted,
+      archivable: !this.archiveBlocker(), archived: this.archived, standby: this.executor.standby.map(monitor => monitor.drone_id)};
+  }
+
+  archiveBlocker() {
+    if (this.closed) return '执行服务已停止。';
+    if (this.resetting || this.resetError) return '请先等待无人机复位完成。';
+    if (this.archiving || this.planning || this.switchingBackend) return '正在归档、规划或切换模型，请稍候。';
+    return this.executor.archiveBlocker();
+  }
+
+  // 归档已结束的一轮并准备新一轮：不复位，监控机留在空中等新一轮接着用。
+  async archiveMission() {
+    const blocker = this.archiveBlocker();
+    if (blocker) throw requestError(blocker, 409);
+    const previous = this.executor, generation = this.generation;
+    const interrupted = () => {
+      if (this.closed || generation !== this.generation) throw requestError('归档已被复位或停止操作取代。', 409);
+    };
+    this.archiving = true;
+    try {
+      const fleet = await this.runtime.request('fleet', {}, {channel: 'fleet', timeoutMs: this.executionTimeoutMs});
+      interrupted();
+      // 读取机队期间可能又有监控机起飞。
+      const changed = previous.archiveBlocker();
+      if (changed) throw requestError(changed, 409);
+      const standby = await previous.archive(fleet);
+      interrupted();
+      try { writeMissionRecord(previous.root, previous.mission); }
+      catch (error) { console.warn(`无法写入任务归档 (${error.code || error.name})`); }
+      this.briefing.stage('archived', '本轮已归档', standby.length ?
+        `${standby.map(monitor => monitor.drone_id).join('、')} 保持悬停，等待新一轮。` : '');
+      this.briefing.clear();
+      previous.close();
+      this.executor = this.makeExecutor(previous.root, this.executionTimeoutMs, standby);
+      this.plan = this.pendingPlan = null;
+      this.resetCompleted = false;
+      this.archived = true;
+    } finally { this.archiving = false; }
   }
 
   beginReset() {
@@ -1239,6 +1350,7 @@ class LlmController {
     this.resetting = true;
     this.resetError = null;
     this.resetCompleted = false;
+    this.archived = false;
     this.generation++;
     this.planning = false;
     this.pendingPlan = null;
@@ -1332,6 +1444,7 @@ class LlmController {
     }
     if (url.pathname === '/api/llm/image') return this.handleImage(request, response, url);
     if (url.pathname === '/api/llm/reset') return this.handleReset(request, response);
+    if (url.pathname === '/api/llm/archive') return this.handleArchive(request, response);
     send(response, 404, {error: '接口不存在'});
   }
 
@@ -1351,7 +1464,7 @@ class LlmController {
     try {
       let data = {};
       if (changing) {
-        if (this.planning || this.switchingBackend || this.resetting || this.resetError)
+        if (this.planning || this.archiving || this.switchingBackend || this.resetting || this.resetError)
           throw requestError('请等待当前操作或复位完成后再切换模型。', 409);
         this.executor.assertIdle();
         this.switchingBackend = locked = true;
@@ -1387,11 +1500,11 @@ class LlmController {
     }
     try {
       if (this.resetting || this.resetError) throw requestError('请先等待无人机复位完成；复位失败时点击新任务重试。', 409);
-      if (this.planning || this.switchingBackend) throw requestError('正在规划或切换模型，请等待完成。', 409);
+      if (this.planning || this.archiving || this.switchingBackend) throw requestError('正在规划、归档或切换模型，请等待完成。', 409);
       this.executor.assertIdle();
     } catch (error) { send(response, error.statusCode || 409, {error: error.message}); return; }
     this.planning = true;
-    this.resetCompleted = false;
+    this.resetCompleted = this.archived = false;
     const generation = this.generation;
     const obsolete = () => generation !== this.generation;
     let cancelled = false, dispatching = false, phase = 'input';
@@ -1523,7 +1636,7 @@ class LlmController {
 
       const executor = this.executor;
       const requireCurrentReview = () => {
-        if (this.closed || this.resetting || this.resetError || this.planning || executor !== this.executor || executor.uncertain)
+        if (this.closed || this.resetting || this.resetError || this.archiving || this.planning || executor !== this.executor || executor.uncertain)
           throw requestError('当前无法派机，请等待任务状态确认。', 409);
         const session = this.briefing.session;
         const entry = session?.cases.get(data.case_id);
@@ -1536,7 +1649,9 @@ class LlmController {
       let pursuit;
       if (entry.kind === 'person') {
         const target = executor.targets.find(person => person.target_id === entry.target_id);
-        if (!target || target.rescue_id || target.response_id)
+        const previous = [...executor.mission.rescues, ...executor.mission.responses]
+          .filter(action => action.target_id === entry.target_id).at(-1);
+        if (!target || (target.rescue_id || target.response_id) && previous?.status !== 'failed')
           throw requestError('人物已有处理记录，请在通报中查看进展。', 409);
         const confirmation = manual ? 'manual' : 'visual';
         const observation = manual ? target.unconfirmed_observation : target.confirmed_observation;
@@ -1545,6 +1660,7 @@ class LlmController {
           throw requestError('请打开最新线索卡查看原图并确认派机。', 409);
         if (!['patient', 'armed_person'].includes(target.status)) throw requestError('请先核验人物身份。', 409);
         if (manual) target.manual_observation = observation;
+        if (previous) previous.superseded = true;
         if (target.status === 'patient') executor.rescuePatient(target, observation, confirmation);
         else executor.respondArmedPerson(target, observation, confirmation);
       } else if (entry.kind === 'vehicle') {
@@ -1579,6 +1695,23 @@ class LlmController {
     if (this.switchingBackend) { send(response, 409, {error: '正在切换模型，请稍候。'}); return; }
     void this.beginReset();
     send(response, 202, this.snapshot());
+  }
+
+  async handleArchive(request, response) {
+    if (request.method !== 'POST') {
+      response.setHeader('Allow', 'POST'); send(response, 405, {error: '请使用 POST 归档任务。'}); return;
+    }
+    if (request.headers.origin && request.headers.origin !== `http://${request.headers.host}`) {
+      send(response, 403, {error: '请从本地地图页面操作。'}); return;
+    }
+    if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      send(response, 415, {error: '请使用 JSON 请求。'}); return;
+    }
+    request.resume();
+    try {
+      await this.archiveMission();
+      send(response, 200, this.snapshot());
+    } catch (error) { send(response, error.statusCode || 503, {error: error.message}); }
   }
 
   handleImage(request, response, url) {

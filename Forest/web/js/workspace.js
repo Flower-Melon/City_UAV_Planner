@@ -8,6 +8,9 @@
     $('notice').classList.toggle('error', error);
   };
   const report = (e) => message(e.message, true);
+  const setText = (node, value) => {
+    if (node && node.textContent !== value) node.textContent = value;
+  };
   async function api(path, body) {
     const res = await fetch(
       path,
@@ -51,8 +54,6 @@
   };
   const active = () => ['starting', 'running', 'paused', 'returning', 'stopping'].includes(mission?.status);
   let mission,
-    historyItem,
-    playTimer,
     preview,
     generation = 0,
     online = false,
@@ -70,12 +71,7 @@
     hydrateQueued = null,
     syncedMarks = new Map(),
     sceneStream = null,
-    livePicture = false,
-    eventFilter = 'all',
-    eventOrder = 'desc',
-    lastEventsKey = '',
-    lastAllocsKey = '',
-    lastBriefingKey = '';
+    livePicture = false;
   const SCENE_STORAGE_KEY = 'forest-scene-draft-v1';
   const STREAM_HEADER_END = new Uint8Array([13, 10, 13, 10]);
   const bare = (p) => ({ key: p.key, kind: p.kind, position: p.position.slice(0, 2) });
@@ -90,10 +86,7 @@
       localStorage.setItem(
         SCENE_STORAGE_KEY,
         JSON.stringify({
-          area: state.area,
-          areaShape: state.areaShape,
           marks: state.marks.map(bare),
-          sceneLocked: state.sceneLocked,
         }),
       );
     } catch {}
@@ -103,19 +96,7 @@
     try {
       const raw = JSON.parse(localStorage.getItem(SCENE_STORAGE_KEY) || 'null');
       if (!raw || typeof raw !== 'object') return;
-      if (raw.area) {
-        try {
-          state.area = geo.normalize(raw.area);
-          state.areaShape = ['rect', 'circle', 'polygon'].includes(raw.areaShape)
-            ? raw.areaShape
-            : state.area.type;
-          if (state.area.radius) $('radius').value = state.area.radius;
-          $('aoi').textContent = areaLabel();
-        } catch {
-          state.area = null;
-          state.areaShape = null;
-        }
-      }
+      // Ignore legacy geometry. Only live missions restore an area on startup.
       if (Array.isArray(raw.marks)) {
         state.marks = raw.marks
           .filter(
@@ -129,7 +110,6 @@
           )
           .map((m) => ({ key: m.key, kind: m.kind, position: m.position.slice(0, 2) }));
       }
-      state.sceneLocked = Boolean(raw.sceneLocked && state.area);
     } catch {}
   }
 
@@ -233,6 +213,56 @@
   const hasArea = () => !!state.area;
   const areaLabel = () => (state.area ? geo.label(state.area) : '未划定区域');
 
+  // 拆出去的模块共用的上下文（12-19）：常量直接给，会变的状态用 getter 实时读。
+  const ctx = {
+    $,
+    all,
+    api,
+    state,
+    ui,
+    geo,
+    kinds,
+    status,
+    compact,
+    message,
+    report,
+    setText,
+    active,
+    dirty,
+    hasArea,
+    sceneTools,
+    photo,
+    progress,
+    renderShellSummary,
+    tool,
+    setMode,
+    renderMarks,
+    stopSceneStream,
+    commandIdleMessage,
+    enable,
+    get mission() {
+      return mission;
+    },
+    get online() {
+      return online;
+    },
+    get planning() {
+      return planning;
+    },
+    get resetting() {
+      return resetting;
+    },
+    get saving() {
+      return saving;
+    },
+    get preview() {
+      return preview;
+    },
+  };
+  const missionReport = window.forestMissionReport(ctx);
+  const playback = window.forestHistory(ctx);
+  const shell = window.forestShell(ctx);
+
   function commandIdleMessage() {
     if (active()) return '任务执行中 · 关键事件将自动触发异构机队动态再分配';
     if (!hasArea()) return '请先前往底部「场景编辑」划定任务区域。';
@@ -270,172 +300,15 @@
       gotoBtn.textContent = '查看场景';
     }
     gotoBtn.disabled = saving || active();
+    renderShellSummary();
   }
 
-  class WorkspaceDock {
-    constructor() {
-      this.content = $('workspace-dock-content');
-      this.toggle = $('workspace-dock-toggle');
-      this.tabs = [...document.querySelectorAll('.workspace-tabs [role="tab"]')];
-      this.active = this.tabs.find((t) => t.getAttribute('aria-selected') === 'true') || this.tabs[0];
-      this.interacted = false;
-      this.toggle.addEventListener('click', () => {
-        this.interacted = true;
-        this.setOpen(this.content.hidden);
-      });
-      for (const [index, tab] of this.tabs.entries()) {
-        tab.addEventListener('click', () => this.show(tab));
-        tab.addEventListener('keydown', (event) => {
-          const size = this.tabs.length;
-          const next = {
-            ArrowLeft: (index + size - 1) % size,
-            ArrowRight: (index + 1) % size,
-            Home: 0,
-            End: size - 1,
-          }[event.key];
-          if (next === undefined) return;
-          event.preventDefault();
-          this.show(this.tabs[next]);
-          this.tabs[next].focus();
-        });
-      }
-      window.addEventListener('workspace:sync-dock', () => this.syncPanels());
-      this.syncHeaderTabs();
-    }
-
-    syncHeaderTabs() {
-      const open = !this.content.hidden;
-      for (const button of all('.stage-actions [data-workspace-tab]')) {
-        button.setAttribute('aria-pressed', String(open && this.active?.id === button.dataset.workspaceTab));
-      }
-    }
-
-    syncPanels() {
-      const open = !this.content.hidden;
-      for (const item of this.tabs) {
-        const isCurrent = item === this.active;
-        const panel = $(item.getAttribute('aria-controls'));
-        if (panel && !$('camera-dialog').contains(panel)) panel.hidden = !open || !isCurrent;
-      }
-    }
-
-    show(tab) {
-      if (!tab || tab.disabled) return;
-      this.interacted = true;
-      this.setOpen(true, tab);
-      if (compact.matches) this.content.scrollIntoView({ block: 'nearest' });
-    }
-
-    setOpen(open, tab = this.active) {
-      if (open && tab?.id === 'scene-tab' && (saving || resetting)) return;
-      const changed = this.content.hidden !== !open || tab !== this.active;
-      this.active = tab;
-      this.content.hidden = !open;
-      this.toggle.setAttribute('aria-expanded', String(open));
-      this.toggle.querySelector('span').textContent = open ? '收起工具面板' : '展开工具面板';
-      for (const item of this.tabs) {
-        const isCurrent = item === tab;
-        item.setAttribute('aria-selected', String(isCurrent));
-        item.tabIndex = isCurrent ? 0 : -1;
-      }
-      this.syncPanels();
-      this.syncHeaderTabs();
-      const wantsScene = open && tab?.id === 'scene-tab';
-      if (wantsScene && state.mode !== 'command') setMode('command');
-      const wasScene = state.sceneEditing;
-      state.sceneEditing = wantsScene && state.mode === 'command';
-      if (state.sceneEditing && !wasScene) {
-        if (active()) {
-          if (state.tool !== 'pan') tool('pan');
-        } else if (!state.sceneLocked && hasArea() && online && !sceneTools.includes(state.tool) && state.tool === 'pan')
-          tool('fire');
-        else if ((state.sceneLocked || !hasArea() || !online) && sceneTools.includes(state.tool)) tool('pan');
-        renderMarks();
-        message(
-          active()
-            ? '任务执行中：可查看火点与烟雾的实时仿真视角，任务期间无法修改场景。'
-            : state.sceneLocked
-              ? '当前场景已应用并锁定：可查看标记与实时仿真视角，无法再做变更。'
-              : !hasArea()
-                ? '已进入场景编辑：请先选择或绘制区域，再添加明火或烟雾。'
-                : online
-                  ? '已进入场景编辑：点击已划定区域内地图添加火点或烟雾，完成后点击「应用场景」。'
-                  : '仿真未连接，请启动仿真后再添加火点或烟雾。',
-        );
-      } else if (!state.sceneEditing && wasScene) {
-        if (state.tool !== 'pan') tool('pan');
-        state.selected.clear();
-        stopSceneStream();
-        if (state.mode === 'command') {
-          state.view = preview || (active() ? mission : null);
-          message(commandIdleMessage());
-        }
-      }
-      $('legend').dataset.legendMode = state.sceneEditing && !active() ? 'scene' : 'mission';
-      enable();
-      ui.redraw();
-      if (changed) {
-        window.dispatchEvent(
-          new CustomEvent('sidebar:change', {
-            detail: { panel: open ? tab.getAttribute('aria-controls') : null },
-          }),
-        );
-      }
-    }
+  // 顶栏任务状态、任务卡摘要、灭火弹余量、火情页 → forest-shell.js
+  function renderShellSummary() {
+    shell.renderShellSummary();
   }
 
-  const dock = new WorkspaceDock();
-
-  for (const button of all('[data-workspace-tab]')) {
-    button.addEventListener('click', () => {
-      const target = $(button.dataset.workspaceTab);
-      if (!target || target.disabled) return;
-      dock.show(target);
-      target.focus();
-    });
-  }
-
-  for (const button of all('[data-show-task]')) {
-    button.addEventListener('click', () => {
-      const panel = $('llm-panel');
-      panel.querySelector('.mission-body').scrollTop = 0;
-      panel.scrollIntoView({ block: 'start' });
-      $('mission-title').focus({ preventScroll: true });
-    });
-  }
-
-  const fullscreen = $('workspace-fullscreen');
-  function updateFullscreen() {
-    const native = !!document.fullscreenElement;
-    const immersive = document.body.classList.contains('workspace-immersive');
-    fullscreen.setAttribute('aria-pressed', String(native || immersive));
-    const label = native
-      ? '退出全屏'
-      : immersive
-        ? '退出沉浸'
-        : document.fullscreenEnabled
-          ? '全屏工作台'
-          : '沉浸模式';
-    fullscreen.setAttribute('aria-label', label);
-    fullscreen.title = label;
-  }
-  fullscreen.addEventListener('click', async () => {
-    if (document.body.classList.contains('workspace-immersive')) {
-      document.body.classList.remove('workspace-immersive');
-      updateFullscreen();
-      return;
-    }
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else if (document.fullscreenEnabled) await document.documentElement.requestFullscreen();
-      else document.body.classList.add('workspace-immersive');
-    } catch {
-      document.body.classList.add('workspace-immersive');
-    }
-    updateFullscreen();
-  });
-  document.addEventListener('fullscreenchange', updateFullscreen);
-  updateFullscreen();
+  const dock = window.forestDock(ctx);
 
   function enable() {
     state.missionActive = active();
@@ -458,6 +331,7 @@
       resetBtn.textContent = resetting ? '正在复位…' : active() || planning ? '结束并复位' : '全局复位';
     }
     renderCommandContext();
+    $('clear-area').disabled = !hasArea() || editLocked;
     $('clear').disabled = !state.marks.length || editLocked;
     $('scene-tab').disabled = saving || resetting;
     for (const b of all('[data-workspace-tab="scene-tab"]')) b.disabled = saving || resetting;
@@ -522,9 +396,7 @@
     preview = null;
     if (state.mode === 'command' && !active()) {
       state.view = null;
-      lastEventsKey = '';
-      lastAllocsKey = '';
-      lastBriefingKey = '';
+      missionReport.resetKeys();
       $('progress').hidden = true;
       ui.redraw();
     }
@@ -1040,6 +912,17 @@
     };
   }
 
+  $('clear-area').onclick = () => {
+    if (!check() || resetting || !hasArea()) return;
+    state.area = null;
+    state.areaShape = null;
+    $('aoi').textContent = areaLabel();
+    tool('pan');
+    invalidate();
+    renderMarks();
+    ui.redraw();
+    message('已清除任务区域，场景标记已保留');
+  };
   $('clear').onclick = () => change([]);
 
   function restore(from, to) {
@@ -1132,9 +1015,8 @@
     histBtn.querySelector('span').textContent = mode === 'history' ? '返回指挥' : '实验回放';
     $('command').hidden = mode !== 'command';
     $('history').hidden = mode !== 'history';
-    lastEventsKey = '';
-    lastAllocsKey = '';
-    lastBriefingKey = '';
+    $('mission-foot').hidden = mode !== 'command';
+    missionReport.resetKeys();
     $('progress').hidden = true;
     $('hint').hidden = mode === 'history';
     $('llm-panel').querySelector('.mission-body').scrollTop = 0;
@@ -1165,54 +1047,6 @@
 
   window.addEventListener('flight:change', invalidate);
 
-  function makeAllocationCard(item, { payloadText, sectorText, reasonText, roleTag, roleKey }) {
-    const card = document.createElement('div');
-    card.className = 'alloc-uav-card';
-    const head = document.createElement('div');
-    head.className = 'alloc-uav-head';
-
-    const name = document.createElement('span');
-    name.className = 'alloc-uav-name';
-    const dot = document.createElement('i');
-    dot.className = 'alloc-uav-dot';
-    dot.style.background = window.uavColorFor?.(item.vehicle || item.id) || '#80e8c7';
-    const title = document.createElement('span');
-    title.textContent = item.vehicle || item.id;
-    name.append(dot, title);
-
-    const badges = document.createElement('span');
-    badges.className = 'alloc-uav-badges';
-    if (roleTag) {
-      const rb = document.createElement('span');
-      rb.className = 'alloc-role-badge';
-      if (roleKey) rb.dataset.role = roleKey;
-      rb.textContent = roleTag;
-      badges.append(rb);
-    }
-    if (payloadText) {
-      const pb = document.createElement('span');
-      pb.className = 'alloc-payload-badge';
-      if (payloadText.includes('0/')) pb.dataset.empty = 'true';
-      pb.textContent = payloadText;
-      badges.append(pb);
-    }
-    head.append(name, badges);
-    card.append(head);
-
-    if (sectorText) {
-      const sec = document.createElement('div');
-      sec.className = 'alloc-uav-sectors';
-      sec.textContent = sectorText;
-      card.append(sec);
-    }
-    if (reasonText) {
-      const reason = document.createElement('div');
-      reason.className = 'alloc-uav-reason';
-      reason.textContent = reasonText;
-      card.append(reason);
-    }
-    return card;
-  }
 
   $('start-auto').onclick = async () => {
     if (planning || active() || resetting || saving) return;
@@ -1270,10 +1104,9 @@
       mission = null;
       state.view = null;
       $('allocator-card').hidden = false;
+      $('start-auto').hidden = false;
       $('live').hidden = true;
-      lastEventsKey = '';
-      lastAllocsKey = '';
-      lastBriefingKey = '';
+      missionReport.resetKeys();
       $('progress').hidden = true;
       state.sceneLocked = false;
       revision = null;
@@ -1365,526 +1198,12 @@
     $('photo-live').hidden = true;
   });
 
-  function classifyEvent(e) {
-    if (e?.kind === 'briefing') {
-      return { category: 'briefing', filterGroup: 'briefing', label: '大模型研判' };
-    }
-    const msg = String(e?.message || '');
-    if (/失败|碰撞|暂停|停止|中断|错误/.test(msg)) {
-      return { category: 'alert', filterGroup: 'flight', label: '告警' };
-    }
-    if (/已扑灭|灭火投放/.test(msg)) {
-      return { category: 'extinguished', filterGroup: 'fire', label: '灭火' };
-    }
-    if (e?.allocation || /任务分配|动态调度|转交|补弹|补给|召回/.test(msg)) {
-      return { category: 'dispatch', filterGroup: 'dispatch', label: '调度' };
-    }
-    if (e?.incident || /火情|明火|烟雾|复查通过|保持观测|仿真处置/.test(msg)) {
-      return { category: 'fire', filterGroup: 'fire', label: '火情' };
-    }
-    if (e?.sector || /低空复查|高空|俯瞰|风险分区|分区|搜索|巡查/.test(msg)) {
-      return { category: 'recon', filterGroup: 'recon', label: '复查' };
-    }
-    return { category: 'flight', filterGroup: 'flight', label: '航务' };
-  }
-
-  function jumpToEvent(eventId) {
-    if (!eventId || !state.view) return;
-    if (eventFilter !== 'all') {
-      eventFilter = 'all';
-      for (const b of all('#events-filters [data-event-filter]')) {
-        b.setAttribute('aria-pressed', String(b.dataset.eventFilter === 'all'));
-      }
-      renderEvents(state.view, { force: true });
-    }
-    const target = $('event-card-' + eventId);
-    if (!target) return;
-    target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    target.classList.remove('event-highlight');
-    void target.offsetWidth;
-    target.classList.add('event-highlight');
-    setTimeout(() => target.classList.remove('event-highlight'), 1600);
-  }
-
-  function renderBriefing(m) {
-    const block = $('briefing-block');
-    const b = m?.briefing || null;
-    if (!b) {
-      lastBriefingKey = '';
-      block.hidden = true;
-      return;
-    }
-    const key = `${m?.id || ''}|${b.id || ''}|${b.status || ''}|${b.summary || ''}|${b.next_focus || ''}|${b.error || ''}|${(b.evidence || []).map((x) => x.id).join(',')}`;
-    if (key === lastBriefingKey) return;
-    lastBriefingKey = key;
-
-    block.hidden = false;
-    const badge = $('briefing-badge');
-    if (b.status === 'generating') {
-      badge.hidden = false;
-      badge.dataset.state = 'calling';
-      badge.textContent = `${b.model || 'LLM'} 总结中…`;
-    } else if (b.status === 'error') {
-      badge.hidden = false;
-      badge.dataset.state = 'fallback';
-      badge.textContent = '研判异常';
-    } else if (b.summary) {
-      badge.hidden = false;
-      badge.dataset.state = 'llm';
-      const secText = b.latency_ms != null ? ` · ${(b.latency_ms / 1000).toFixed(1)}s` : '';
-      badge.textContent = `${b.model || 'LLM'}${secText}`;
-    } else {
-      badge.hidden = true;
-    }
-
-    $('briefing-summary').textContent =
-      b.summary || (b.status === 'generating' ? '正在结合最新巡查与处置事件生成态势研判…' : '暂无态势研判');
-
-    const advice = $('briefing-advice');
-    advice.hidden = !b.next_focus;
-    if (b.next_focus) $('briefing-focus').textContent = b.next_focus;
-
-    const sources = $('briefing-sources');
-    const evList = Array.isArray(b.evidence) ? b.evidence : [];
-    sources.hidden = !evList.length;
-    sources.replaceChildren(
-      ...evList.map((ev) => {
-        const pill = document.createElement('button');
-        pill.type = 'button';
-        pill.className = 'briefing-source-pill';
-        pill.textContent = `#${ev.id} ${ev.message}`;
-        pill.title = ev.message;
-        pill.onclick = () => jumpToEvent(ev.id);
-        return pill;
-      }),
-    );
-
-    const stateEl = $('briefing-state');
-    const stateText =
-      b.status === 'generating'
-        ? '正在更新态势总结…'
-        : b.status === 'error'
-          ? `研判更新失败：${b.error || '模型暂不可用'}`
-          : '';
-    stateEl.hidden = !stateText;
-    stateEl.textContent = stateText;
-    stateEl.classList.toggle('error', b.status === 'error');
-  }
-
-  function renderEvents(m, { force = false } = {}) {
-    const container = $('events');
-    const countEl = $('events-count');
-    const allEvents = m?.events || [];
-    const last = allEvents.at(-1);
-    const eventsKey = `${m?.id || ''}|${allEvents.length}|${last?.time || ''}|${last?.message || ''}|${eventFilter}|${eventOrder}`;
-    if (!force && eventsKey === lastEventsKey) return;
-
-    const prevScrollTop = container.scrollTop;
-    const prevScrollHeight = container.scrollHeight;
-    const wasAtBottom = prevScrollHeight - container.clientHeight - prevScrollTop < 12;
-    lastEventsKey = eventsKey;
-
-    const items = [];
-    for (const e of allEvents) {
-      const info = classifyEvent(e);
-      if (eventFilter === 'all' || info.filterGroup === eventFilter) {
-        items.push({ event: e, info });
-      }
-    }
-    if (eventOrder === 'desc') items.reverse();
-
-    if (countEl) {
-      countEl.textContent =
-        eventFilter === 'all' ? `共 ${allEvents.length} 条` : `${items.length} / ${allEvents.length} 条`;
-    }
-
-    if (!items.length) {
-      const empty = document.createElement('p');
-      empty.className = 'events-empty';
-      empty.textContent = allEvents.length ? '当前筛选分类下暂无事件记录' : '暂无事件记录';
-      container.replaceChildren(empty);
-      return;
-    }
-
-    container.replaceChildren(
-      ...items.map(({ event: e, info }) => {
-        const el = document.createElement(e.frame ? 'button' : 'div');
-        if (e.frame) el.type = 'button';
-        if (e.id) el.id = 'event-card-' + e.id;
-        el.className = 'event-card';
-        el.dataset.category = info.category;
-        const top = document.createElement('div');
-        top.className = 'event-card-top';
-        const meta = document.createElement('div');
-        meta.className = 'event-card-meta';
-        const badge = document.createElement('span');
-        badge.className = 'event-category-tag';
-        badge.textContent = info.label;
-        const time = document.createElement('time');
-        time.textContent = new Date(e.time).toLocaleTimeString('zh-CN');
-        meta.append(badge, time);
-        top.append(meta);
-        if (e.frame) {
-          const tag = document.createElement('span');
-          tag.className = 'event-photo-tag';
-          tag.textContent = '查看航拍';
-          top.append(tag);
-          el.onclick = () => {
-            const url =
-              e.image_url ||
-              (m?.id
-                ? `/api/recon/image/${encodeURIComponent(m.id)}/${encodeURIComponent(e.frame)}/visualized`
-                : `/api/recon/image/${encodeURIComponent(e.frame)}/visualized`);
-            photo(url, e.message);
-          };
-        } else if (e.kind === 'briefing') {
-          const tag = document.createElement('span');
-          tag.className = 'event-photo-tag';
-          tag.textContent = e.latency_ms != null ? `LLM · ${(e.latency_ms / 1000).toFixed(1)}s` : 'LLM';
-          top.append(tag);
-        }
-        const msg = document.createElement('div');
-        msg.className = 'event-card-msg';
-        msg.textContent = e.message;
-        el.append(top, msg);
-        if (e.kind === 'briefing' && e.next_focus) {
-          const focus = document.createElement('div');
-          focus.className = 'event-card-focus';
-          focus.textContent = `关注重点：${e.next_focus}`;
-          el.append(focus);
-        }
-        return el;
-      }),
-    );
-
-    if (eventOrder === 'desc') {
-      if (prevScrollTop > 0) {
-        container.scrollTop = prevScrollTop + Math.max(0, container.scrollHeight - prevScrollHeight);
-      }
-    } else if (wasAtBottom) {
-      container.scrollTop = container.scrollHeight;
-    } else {
-      container.scrollTop = prevScrollTop;
-    }
-  }
-
-  for (const btn of all('#events-filters [data-event-filter]')) {
-    btn.addEventListener('click', () => {
-      eventFilter = btn.dataset.eventFilter || 'all';
-      for (const b of all('#events-filters [data-event-filter]')) {
-        b.setAttribute('aria-pressed', String(b === btn));
-      }
-      if (state.view) renderEvents(state.view, { force: true });
-    });
-  }
-  $('events-order')?.addEventListener('click', () => {
-    eventOrder = eventOrder === 'desc' ? 'asc' : 'desc';
-    $('events-order').textContent = eventOrder === 'desc' ? '最新在前' : '最早在前';
-    if (state.view) renderEvents(state.view, { force: true });
-  });
-
+  // 任务执行面板（研判、决策、分工、火情、时间线）→ forest-mission-report.js
   function progress(m) {
-    if (!m) {
-      lastEventsKey = '';
-      lastAllocsKey = '';
-      lastBriefingKey = '';
-      $('progress').hidden = true;
-      return;
-    }
-    $('progress').hidden = false;
-    $('state').textContent = status[m.status] || m.status;
-    $('counter').textContent = '航拍采样 ' + m.completed + ' / ' + m.count;
-    $('bar').max = Math.max(1, m.count);
-    $('bar').value = m.completed;
-
-    const phaseNames = {
-      recon: '阶段 1/3 · 高空俯瞰侦察中',
-      zoning: '阶段 1/3 · 动态规划风险分区中…',
-      allocating: '阶段 2/3 · 大模型分配灭火与复查分工…',
-      executing: '阶段 3/3 · 并行灭火与低空防漏检复查',
-      returning: '全部完成 · 机队正在返航',
-    };
-    const phaseBar = $('mission-phase-bar');
-    phaseBar.hidden = !m.phase;
-    if (m.phase) {
-      phaseBar.textContent =
-        m.phase === 'recon' && (m.overview?.total || 1) > 1
-          ? `阶段 1/3 · 高空多机俯瞰拼接 (${m.overview.completed || 0}/${m.overview.total})`
-          : phaseNames[m.phase] || m.phase;
-    }
-
-    const kindNames = {
-      overview: '高空俯瞰',
-      review_zone: '低空复查',
-      search: '搜索',
-      review: '复查',
-      respond: '仿真处置',
-      resupply: '返航补弹',
-      home: '返航',
-    };
-    $('running').replaceChildren(
-      ...m.tasks
-        .filter((t) => t.status === 'running')
-        .map((t) => {
-          const row = document.createElement('div');
-          row.className = 'running-task-chip';
-          const v = document.createElement('strong');
-          v.textContent = t.vehicle;
-          const id = document.createElement('span');
-          id.textContent = t.sector ? `${t.id} · ${t.sector}` : t.id;
-          const badge = document.createElement('em');
-          badge.textContent = kindNames[t.kind] || t.kind;
-          row.append(v, id, badge);
-          return row;
-        }),
-    );
-
-    const r = m.evaluation;
-    $('metrics').textContent = [
-      '估算航拍覆盖 ' + (m.coverage ?? 0) + '% · 未计林冠遮挡',
-      m.error,
-      r
-        ? '范围内真值 ' +
-          r.fires +
-          ' · 匹配 ' +
-          r.found +
-          ' · 漏检 ' +
-          r.missed +
-          ' · 未匹配 ' +
-          r.unmatched +
-          (r.meanError == null ? '' : '\n平均误差 ' + r.meanError + ' m') +
-          ' · 重调度 ' +
-          m.replans +
-          ' 次'
-        : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    renderBriefing(m);
-
-    const hasOverview = Boolean(m.overview?.image_url || m.zones?.length);
-    $('overview-block').hidden = !hasOverview;
-    if (hasOverview) {
-      const img = $('overview-image');
-      const openBtn = $('overview-open');
-      if (m.overview?.image_url) {
-        openBtn.hidden = false;
-        if (img.getAttribute('src') !== m.overview.image_url) img.src = m.overview.image_url;
-        openBtn.onclick = () => photo(m.overview.image_url, '高空风险分区分析图');
-      } else {
-        openBtn.hidden = true;
-      }
-      $('overview-zones').replaceChildren(
-        ...(m.zones || []).map((z) => {
-          const chip = document.createElement('button');
-          chip.type = 'button';
-          chip.className = 'risk-chip';
-          chip.dataset.risk = z.risk_level || 'Monitor';
-          const fCount = z.fire_ids?.length || 0;
-          chip.textContent = `${z.id} · ${z.risk_level}${fCount ? ` · ${fCount}火` : ' · 防漏复查'}`;
-          chip.title = z.reason || '';
-          chip.onclick = () => z.center && ui.focus(z.center, 2.4);
-          return chip;
-        }),
-      );
-    }
-
-    const fleetEntries = Object.values(m.fleet || {});
-    $('fleet-alloc-block').hidden = !fleetEntries.length;
-    $('fleet-alloc-list').replaceChildren(
-      ...fleetEntries.map((entry) => {
-        const runningTask = m.tasks.find((t) => t.vehicle === entry.id && t.status === 'running');
-        const queuedTasks = m.tasks.filter((t) => t.vehicle === entry.id && t.status === 'queued');
-        const recalled = (m.recalled || []).includes(entry.id);
-        const queuedSectors = [...new Set(queuedTasks.map((t) => t.sector).filter(Boolean))];
-        const stateText = recalled
-          ? '已召回返航'
-          : runningTask
-            ? `正在执行 · ${kindNames[runningTask.kind] || runningTask.kind}${runningTask.sector ? `（${runningTask.sector}）` : ''}`
-            : queuedTasks.length
-              ? `待执行 ${queuedTasks.length} 项${queuedSectors.length ? `（${queuedSectors.join('、')}）` : ''}`
-              : entry.initial_role === 'reserve'
-                ? '灭火支援待命'
-                : '本机任务已清空';
-        const scopeSummary = [
-          entry.extinguish_incidents?.length ? `灭火：${entry.extinguish_incidents.join('、')}` : '',
-          entry.sectors?.length ? `复查：${entry.sectors.join('、')}` : '',
-        ]
-          .filter(Boolean)
-          .join(' · ');
-        return makeAllocationCard(entry, {
-          roleTag: entry.label,
-          roleKey: entry.initial_role === 'reserve' ? 'reserve' : 'search',
-          payloadText:
-            entry.max_payload > 0
-              ? `余弹 ${entry.remaining_payload ?? entry.max_payload}/${entry.max_payload}`
-              : '无载荷',
-          sectorText: stateText,
-          reasonText: scopeSummary || entry.reason,
-        });
-      }),
-    );
-
-    const allocs = m.allocations || [];
-    const llmInfo = m.llm || null;
-    const llmCalling = llmInfo?.status === 'calling';
-    const allocBlock = $('allocations-block');
-    allocBlock.hidden = !allocs.length && !llmCalling;
-
-    const statsBadge = $('llm-stats-badge');
-    if (statsBadge) {
-      if (llmCalling) {
-        statsBadge.hidden = false;
-        statsBadge.textContent = `${llmInfo.model || 'LLM'} 推理中…`;
-        statsBadge.dataset.state = 'calling';
-      } else if (llmInfo?.llm_hits > 0) {
-        statsBadge.hidden = false;
-        const secText = llmInfo.last_latency_ms != null ? ` (${(llmInfo.last_latency_ms / 1000).toFixed(1)}s)` : '';
-        statsBadge.textContent = `${llmInfo.model || 'LLM'} · 决策 ${llmInfo.llm_hits} 次${secText}`;
-        statsBadge.dataset.state = 'llm';
-      } else if (llmInfo?.fallbacks > 0) {
-        statsBadge.hidden = false;
-        statsBadge.textContent = `${llmInfo.model || 'LLM'} · 回退 ${llmInfo.fallbacks} 次`;
-        statsBadge.dataset.state = 'fallback';
-      } else if (allocs.some((a) => a.source === 'llm')) {
-        statsBadge.hidden = false;
-        statsBadge.textContent = 'LLM 已参与';
-        statsBadge.dataset.state = 'llm';
-      } else {
-        statsBadge.hidden = true;
-      }
-    }
-
-    const liveBanner = $('llm-live-banner');
-    if (liveBanner) {
-      liveBanner.hidden = !llmCalling;
-      if (llmCalling) {
-        liveBanner.textContent = `正在调用 ${llmInfo.model || '大模型'} 执行「${llmInfo.active_stage || '任务决策'}」…`;
-      }
-    }
-
-    const allocsKey = `${m.id || ''}|${allocs.length}|${allocs.at(-1)?.id || ''}|${allocs.at(-1)?.source || ''}|${llmInfo?.status || ''}`;
-    if (allocsKey !== lastAllocsKey) {
-      lastAllocsKey = allocsKey;
-      $('allocations').replaceChildren(
-        ...[...allocs].reverse().map((a, idx) => {
-          const card = document.createElement('div');
-          card.className = 'allocation-log-card';
-          card.dataset.kind = a.kind || 'initial';
-          card.dataset.source = a.source || 'rule';
-          const head = document.createElement('div');
-          head.className = 'allocation-log-head';
-          const title = document.createElement('strong');
-          title.textContent = `${a.id} · ${a.trigger}`;
-          const tag = document.createElement('span');
-          tag.className = 'allocation-log-tag';
-          tag.dataset.source = a.source || 'rule';
-          const secSuffix = a.latency_ms != null ? ` · ${(a.latency_ms / 1000).toFixed(1)}s` : '';
-          tag.textContent =
-            a.source === 'llm'
-              ? `LLM 决策${secSuffix}`
-              : a.source === 'rule_fallback'
-                ? `规则回退${secSuffix}`
-                : '规则调度';
-          head.append(title, tag);
-          card.append(head);
-
-          if (a.input_summary) {
-            const inp = document.createElement('div');
-            inp.className = 'allocation-log-input';
-            inp.textContent = `输入：${a.input_summary}`;
-            card.append(inp);
-          }
-          if (a.error) {
-            const err = document.createElement('div');
-            err.className = 'allocation-log-error';
-            err.textContent = `模型回退原因：${a.error}`;
-            card.append(err);
-          }
-
-          const msg = document.createElement('div');
-          msg.className = 'allocation-log-msg';
-          msg.textContent = a.summary || '';
-          card.append(msg);
-
-          const detailItems = [];
-          for (const asg of a.assignments || []) {
-            const tasksText = [
-              asg.extinguish_incidents?.length ? `灭火 ${asg.extinguish_incidents.join('、')}` : '',
-              asg.review_zones?.length ? `复查 ${asg.review_zones.join('、')}` : '',
-              asg.sectors?.length && !asg.review_zones?.length ? `搜索 ${asg.sectors.join('、')}` : '',
-            ]
-              .filter(Boolean)
-              .join(' · ');
-            detailItems.push({
-              head: `${asg.vehicle}${tasksText ? ` → ${tasksText}` : asg.role === 'reserve' ? ' → 灭火待命' : ''}`,
-              reason: asg.reason || '',
-            });
-          }
-          for (const act of a.actions || []) {
-            const actText =
-              act.action === 'respond'
-                ? `${act.vehicle} → 灭火 (${act.incident_id})`
-                : act.action === 'reassign_search'
-                  ? `${act.from_vehicle} → ${act.to_vehicle} 转交搜索`
-                  : act.action === 'resupply'
-                    ? `${act.vehicle} → 返航补弹`
-                    : `${act.incident_id} 保持观测`;
-            detailItems.push({ head: actText, reason: act.reason || '' });
-          }
-          if (detailItems.length) {
-            const details = document.createElement('details');
-            details.className = 'allocation-log-details';
-            details.open = idx === 0;
-            const summaryEl = document.createElement('summary');
-            summaryEl.textContent = `分工明细（${detailItems.length} 项）`;
-            const list = document.createElement('div');
-            list.className = 'allocation-detail-list';
-            for (const item of detailItems) {
-              const row = document.createElement('div');
-              row.className = 'allocation-detail-item';
-              const h = document.createElement('strong');
-              h.textContent = item.head;
-              row.append(h);
-              if (item.reason) {
-                const rs = document.createElement('span');
-                rs.textContent = item.reason;
-                row.append(rs);
-              }
-              list.append(row);
-            }
-            details.append(summaryEl, list);
-            card.append(details);
-          }
-
-          return card;
-        }),
-      );
-    }
-
-    $('incidents-block').hidden = !m.incidents.length;
-    $('incidents').replaceChildren(
-      ...m.incidents.map((i) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'incident-card';
-        b.dataset.kind = i.kind;
-        b.dataset.resolved = String(['复查通过', '已扑灭'].includes(i.status));
-        const top = document.createElement('div');
-        top.className = 'incident-card-top';
-        const title = document.createElement('strong');
-        title.textContent = `${i.id} · ${kinds[i.kind] || i.kind}`;
-        const meta = document.createElement('small');
-        meta.textContent = `${i.status} · ${i.hits} 次观测`;
-        top.append(title, meta);
-        b.append(top);
-        b.onclick = () => ui.focus(i.position);
-        return b;
-      }),
-    );
-
-    renderEvents(m);
+    missionReport.progress(m);
+  }
+  function renderEvents(m, options) {
+    missionReport.renderEvents(m, options);
   }
 
   function accept(next) {
@@ -1911,6 +1230,7 @@
     }
     if (active() || before) {
       $('allocator-card').hidden = active();
+      $('start-auto').hidden = active();
       $('live').hidden = !active();
       $('pause').textContent = mission.status === 'paused' ? '继续' : '暂停';
       if (!active()) {
@@ -1941,7 +1261,8 @@
     if (document.hidden) return;
     try {
       const d = await api('/api/mission/state?since=' + (mission ? mission.id + '.' + mission.version : ''));
-      const key = d.history.map((m) => m.id).join('|');
+      const key = d.history.map((m) => m.id + m.status).join('|');
+      shell.setLastHistory(d.history[0] || null);
       if (key !== lastHistory) {
         lastHistory = key;
         $('records').replaceChildren(
@@ -1959,128 +1280,16 @@
     }
   }
 
+  // 实验回放 → forest-history.js
   function stopPlay() {
-    clearInterval(playTimer);
-    playTimer = null;
-    $('play').textContent = '播放';
+    playback.stopPlay();
   }
-  async function loadRecord() {
-    stopPlay();
-    $('playback').hidden = true;
-    if (!$('records').value) return message('尚无实验记录');
-    try {
-      const id = $('records').value,
-        m = await api('/api/mission/history?id=' + encodeURIComponent(id));
-      if (id !== $('records').value || state.mode !== 'history') return;
-      historyItem = m;
-      const evLen = m.events?.length || 0;
-      $('cursor').max = Math.max(0, evLen - 1);
-      $('cursor').value = Math.max(0, evLen - 1);
-      $('playback').hidden = !evLen;
-      message(m.summary || m.allocations?.[0]?.summary || m.instruction || '历史任务回放');
-      replay();
-    } catch (e) {
-      report(e);
-    }
+  function loadRecord() {
+    return playback.loadRecord();
   }
   function replay() {
-    const m = historyItem;
-    if (!m) return;
-    const allEvents = m.events || [];
-    if (!allEvents.length) {
-      state.view = m;
-      $('moment').textContent = '0 / 0';
-      $('aoi').textContent = m.name;
-      $('aoi').dataset.ready = 'true';
-      progress(state.view);
-      ui.redraw();
-      return;
-    }
-    const n = $('cursor').valueAsNumber;
-    const events = allEvents.slice(0, n + 1);
-    const time = events.at(-1).time;
-    const end = n === allEvents.length - 1;
-    const allocTime = m.allocations?.[0]?.time;
-    const beforeAlloc = Boolean(allocTime && time < allocTime);
-    const frameSet = new Set(events.map((e) => e.frame).filter(Boolean));
-    const tasks = [];
-    for (const t of m.tasks || []) {
-      const isDone = Boolean((t.end && t.end <= time) || (t.frame && frameSet.has(t.frame)));
-      const isStarted = Boolean(t.start && t.start <= time);
-      if (isDone) tasks.push({ ...t, status: 'done' });
-      else if (isStarted) tasks.push({ ...t, status: 'running' });
-      else if (!beforeAlloc && t.kind !== 'overview') tasks.push({ ...t, status: 'queued' });
-    }
-    const allocations = (m.allocations || []).filter((a) => !a.time || a.time <= time);
-    const briefingEntry = (m.briefings || []).filter((b) => !b.at || b.at <= time).at(-1) || null;
-    let fleet = m.fleet || {};
-    if (!end && m.fleet) {
-      fleet = {};
-      if (!beforeAlloc) {
-        const payloadTasks = tasks
-          .filter((t) => t.status === 'done' && (t.kind === 'respond' || t.kind === 'resupply'))
-          .sort((a, b) => String(a.end || '').localeCompare(String(b.end || '')));
-        for (const [vid, entry] of Object.entries(m.fleet)) {
-          let rem = entry.max_payload ?? 0;
-          for (const t of payloadTasks) {
-            if (t.vehicle !== vid) continue;
-            if (t.kind === 'respond') rem = Math.max(0, rem - 1);
-            else if (t.kind === 'resupply') rem = entry.max_payload ?? 0;
-          }
-          fleet[vid] = { ...entry, remaining_payload: rem };
-        }
-      }
-    }
-    state.view = end
-      ? m
-      : {
-          ...m,
-          phase: beforeAlloc ? 'recon' : 'executing',
-          tasks,
-          events,
-          allocations,
-          briefing: beforeAlloc ? null : briefingEntry ? { ...briefingEntry, status: 'ready', error: null } : null,
-          llm: beforeAlloc
-            ? null
-            : m.llm
-              ? { ...m.llm, status: m.llm.status === 'calling' ? 'idle' : m.llm.status, active_stage: null }
-              : null,
-          fleet,
-          recalled: [],
-          zones: beforeAlloc ? [] : m.zones,
-          overview: beforeAlloc ? null : m.overview,
-          areas: [m.area, ...events.filter((e) => e.area).map((e) => e.area)],
-          count: events.findLast((e) => e.count)?.count ?? m.count ?? m.routes.reduce((sum, r) => sum + r.points.length, 0),
-          coverage: events.findLast((e) => e.coverage != null)?.coverage ?? 0,
-          status: '回放',
-          completed: tasks.filter((t) => ['search', 'review_zone'].includes(t.kind) && t.status === 'done').length,
-          evaluation: null,
-          error: null,
-          incidents: events
-            .flatMap((e) => (e.snapshot ? [e.snapshot] : []))
-            .reverse()
-            .filter((p, i, a) => a.findIndex((q) => q.id === p.id) === i),
-        };
-    $('moment').textContent = n + 1 + ' / ' + allEvents.length + ' · ' + new Date(time).toLocaleTimeString();
-    $('aoi').textContent = m.name;
-    $('aoi').dataset.ready = 'true';
-    progress(state.view);
-    ui.redraw();
+    playback.replay();
   }
-  $('records').onchange = loadRecord;
-  $('cursor').oninput = replay;
-  $('play').onclick = () => {
-    if (playTimer) return stopPlay();
-    const c = $('cursor');
-    if (c.value === c.max) c.value = 0;
-    replay();
-    $('play').textContent = '暂停';
-    playTimer = setInterval(() => {
-      if (c.value === c.max) return stopPlay();
-      c.stepUp();
-      replay();
-    }, 650);
-  };
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {

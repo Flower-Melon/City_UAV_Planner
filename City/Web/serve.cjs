@@ -55,6 +55,18 @@ const server = http.createServer((request, response) => {
     if (pathname === '/') {
       response.writeHead(302, {Location: '/web/index.html'}); response.end(); return;
     }
+    // 城市、森林共用的样式和脚本（12-19）：/shared/... → 仓库根 Shared/web/...
+    if (pathname.startsWith('/shared/')) {
+      const sharedRoot = path.resolve(root, '..', 'Shared', 'web');
+      const shared = path.resolve(sharedRoot, '.' + pathname.slice('/shared'.length));
+      const sharedType = shared.startsWith(sharedRoot + path.sep) && types[path.extname(shared)];
+      const sharedStat = sharedType && fs.statSync(shared, {throwIfNoEntry: false});
+      if (!sharedStat?.isFile()) { response.writeHead(404); response.end('Not found'); return; }
+      response.writeHead(200, {'Content-Type': sharedType, 'Content-Length': sharedStat.size, 'Cache-Control': 'no-cache'});
+      if (request.method === 'HEAD') response.end();
+      else fs.createReadStream(shared).on('error', () => response.destroy()).pipe(response);
+      return;
+    }
     const staticPath = pathname.replace(/^\/web\//, '/Web/');
     const filename = path.resolve(root, '.' + staticPath);
     const relative = path.relative(root, filename).split(path.sep).join('/');

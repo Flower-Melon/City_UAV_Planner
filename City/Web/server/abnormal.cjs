@@ -75,8 +75,9 @@ module.exports = class AbnormalController {
       if (personAction) {
         // 飞行任务自身会核实目标类型和实时位置。
         job.phase = 'selecting';
-        const result = this.executePersonAction({id: data.target_id, kind}, data.flight, (phase, droneId) => {
+        const result = this.executePersonAction({id: data.target_id, kind}, data.flight, (phase, droneId, failure) => {
           job.phase = phase;
+          if (failure) job.failure = failure;
           if (droneId) job.drone_id = droneId;
         });
         return {result};

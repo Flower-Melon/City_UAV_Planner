@@ -1,0 +1,145 @@
+/* ④ 右栏：机队（常驻第一页）+ 演示场景 + 地图对象。 */
+.workspace-rail { grid-area: rail; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg-2); border-inline-start: 1px solid var(--line-soft); container: rail / inline-size; }
+.rail-bar { flex: none; padding: 6px 10px 0; border-bottom: 1px solid var(--line-soft); }
+.workspace-tabs { display: flex; gap: 2px; }
+.workspace-tabs [role="tab"] { display: flex; align-items: center; padding: 7px 10px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--text-2); font-size: var(--fs-sm); white-space: nowrap; }
+.workspace-tabs [role="tab"]:hover { background: transparent; color: var(--text-1); }
+.workspace-tabs [role="tab"][aria-selected="true"] { border-bottom-color: var(--accent); color: var(--text-1); font-weight: 600; }
+.workspace-tabs [role="tab"]:focus-visible { outline-offset: -3px; }
+.rail-content { flex: 1; display: flex; min-height: 0; }
+.rail-panel { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #3a4e5c transparent; overscroll-behavior: contain; }
+.rail-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; padding: 12px; border-bottom: 1px solid var(--line-soft); }
+.rail-section { display: grid; gap: 14px; padding: 12px; }
+.rail-section h2 { margin: 0 0 8px; font-size: var(--fs-sm); }
+.rail-placeholder { margin: 4px 0; color: var(--text-2); font-size: var(--fs-xs); }
+.rail-primary { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.rail-primary:hover:not(:disabled) { background: var(--accent-hover); }
+.rail-field { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-2); font-size: var(--fs-xs); }
+.rail-field > span { flex-shrink: 0; }
+.workspace-rail .rail-toolbar :is(button, select, input[type="search"]) { min-height: 32px; font-size: var(--fs-xs); }
+
+/* 机队：表格在窄栏里按卡片排版 */
+.fleet-panel .rail-toolbar { justify-content: space-between; }
+.fleet-readout, .fleet-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.fleet-summary > div { display: flex; align-items: baseline; gap: 4px; color: var(--text-2); font-size: var(--fs-xs); }
+.fleet-summary strong { color: var(--text-1); font: 500 var(--fs-sm) var(--font-mono); }
+#airsim-status { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: var(--fs-xs); }
+#airsim-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+#airsim-status[data-online="true"] { color: var(--accent); }
+#airsim-status[data-online="true"]::before { background: var(--accent); }
+.fleet-panel .camera-controls { width: 100%; }
+.fleet-panel .camera-controls button { flex: 1; }
+#camera-expand { border-color: #3e6a63; color: var(--accent); }
+.fleet-body { padding: 12px; }
+/* 右栏里：工具条和机载画面固定在顶部，只有下面的机队列表滚动。监控墙打开时整页搬进弹窗，画面不显示。 */
+.workspace-rail .fleet-panel { display: flex; flex-direction: column; overflow: hidden; }
+.workspace-rail .fleet-panel > .rail-toolbar, .workspace-rail .fleet-panel > .fleet-stage-slot { flex: none; }
+.workspace-rail .fleet-panel > .fleet-body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #3a4e5c transparent; overscroll-behavior: contain; }
+.fleet-stage-slot:empty, .fleet-stage-slot:not(:has(> .stage-camera:not([hidden]))), #camera-dialog .fleet-stage-slot { display: none; }
+.fleet-stage-slot { border-bottom: 1px solid var(--line-soft); }
+.fleet-stage-slot .stage-camera { border: 0; background: transparent; }
+.fleet-stage-slot .stage-camera-heading { min-height: 0; padding: 8px 12px; border-bottom: 0; }
+.fleet-stage-slot .stage-drone-view { padding: 0 12px 12px; }
+.fleet-stage-slot .camera-view.stage-camera-view { aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid var(--line-soft); border-radius: var(--radius-card); }
+.fleet-stage-slot .stage-camera[data-collapsed] .stage-drone-view { padding-bottom: 0; }
+.fleet-stage-slot .stage-camera[data-collapsed] .stage-camera-view { display: none; }
+#stage-camera-collapse svg { transition: transform .15s; }
+#stage-camera-collapse[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.fleet-stage-slot .stage-pursuit-view { padding-bottom: 12px; }
+.fleet-stage-slot .pursuit-frame { width: 100%; aspect-ratio: 16 / 9; }
+.fleet-roster-empty { margin: 4px 0; color: var(--text-2); font-size: var(--fs-xs); }
+#fleet-table, #fleet-table tbody { display: block; width: 100%; }
+#fleet-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
+#fleet-table tbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 8px; }
+#fleet-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name state" "speed speed" "ops ops"; align-items: center; gap: 6px 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--bg-3); }
+#fleet-table tr:hover { border-color: #3a5060; }
+#fleet-table tr[data-camera-current] { border-color: #3e6a63; box-shadow: inset 3px 0 0 var(--drone-color); }
+#fleet-table :is(th, td) { padding: 0; border: 0; text-align: start; font-weight: 400; }
+#fleet-table tbody th { grid-area: name; min-width: 0; }
+#fleet-table .fleet-state { grid-area: state; justify-self: end; padding: 1px 8px; border-radius: 999px; background: var(--bg-4); color: var(--text-2); font-size: var(--fs-xs); white-space: nowrap; }
+#fleet-table .fleet-state[data-state="active"] { background: var(--accent-soft); color: var(--accent); }
+#fleet-table .fleet-state[data-state="returning"] { background: var(--warn-soft); color: var(--warn); }
+#fleet-table .fleet-state[data-state="monitor"] { background: var(--info-soft); color: var(--info); }
+/* 画面下拉菜单：按状态分组并用同一套颜色。 */
+#stage-camera-drone :is(optgroup, option) { color: var(--text-2); }
+#stage-camera-drone[data-state="active"], #stage-camera-drone optgroup[data-state="active"], #stage-camera-drone optgroup[data-state="active"] option { color: var(--accent); }
+#stage-camera-drone[data-state="returning"], #stage-camera-drone optgroup[data-state="returning"], #stage-camera-drone optgroup[data-state="returning"] option { color: var(--warn); }
+#stage-camera-drone[data-state="monitor"], #stage-camera-drone optgroup[data-state="monitor"], #stage-camera-drone optgroup[data-state="monitor"] option { color: var(--info); }
+#fleet-table td:nth-child(3) { grid-area: speed; }
+#fleet-table td:nth-child(3)::before { content: "速度 "; color: var(--text-3); font-family: var(--font-ui); }
+#fleet-table td:nth-child(3)::after { content: " m/s"; color: var(--text-3); }
+#fleet-table .fleet-operations { grid-area: ops; }
+.fleet-identity { display: inline-flex; align-items: center; gap: 7px; font-size: var(--fs-sm); font-weight: 600; }
+.fleet-identity::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--drone-color); }
+.fleet-role { display: block; margin: 2px 0 0 15px; color: var(--text-2); font-size: var(--fs-xs); }
+.fleet-telemetry { font: var(--fs-xs) var(--font-mono); white-space: nowrap; }
+.fleet-row-actions { display: flex; gap: 6px; }
+.fleet-row-actions button { flex: 1; min-height: 28px; padding: 2px 8px; font-size: var(--fs-xs); }
+.fleet-row-actions button[aria-pressed="true"] { border-color: #3e6a63; color: var(--accent); }
+
+/* 演示场景：街区、目标列表、目标详情与现场画面 */
+.scene-toolbar { display: grid; gap: 8px; }
+.abnormal-zone-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.abnormal-zone-card > div { display: grid; gap: 2px; min-width: 0; }
+.abnormal-zone-card strong { font-size: var(--fs-md); overflow-wrap: anywhere; }
+.abnormal-zone-card button { flex-shrink: 0; padding: 4px 10px; font-size: var(--fs-xs); }
+.abnormal-caption { color: var(--text-3); font-size: var(--fs-xs); }
+.abnormal-pick-status { display: flex; align-items: center; gap: 8px; }
+.abnormal-status { flex: 1; margin: 0; color: var(--text-2); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.abnormal-pick-status button { flex-shrink: 0; padding: 3px 10px; font-size: var(--fs-xs); }
+.abnormal-panel [data-error="true"] { color: var(--danger); }
+.scene-compose { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+.scene-compose select { flex: 1 1 100%; width: auto; min-width: 0; }
+.scene-compose button { flex: 1; padding: 5px 10px; font-size: var(--fs-xs); }
+.scene-targets #abnormal-count { color: var(--text-3); font: var(--fs-xs) var(--font-mono); }
+.scene-targets #abnormal-empty { margin: 4px 0; }
+.abnormal-list { display: grid; gap: 6px; }
+.abnormal-target-row { display: flex; align-items: center; gap: 4px; min-height: 44px; padding-inline-end: 6px; border: 1px solid var(--line); border-radius: var(--radius-ctrl); background: var(--bg-3); }
+.abnormal-target-row:has([aria-pressed="true"]) { border-color: #3e6a63; background: var(--bg-4); }
+.abnormal-target { flex: 1; min-width: 0; padding: 7px 10px; border: 0; background: transparent; text-align: start; }
+.abnormal-target:hover:not(:disabled) { background: transparent; }
+.abnormal-target strong, .abnormal-target small { display: block; overflow-wrap: anywhere; }
+.abnormal-target strong { font-size: var(--fs-sm); font-weight: 500; line-height: 1.3; }
+.abnormal-target small { margin-top: 2px; color: var(--text-2); font-size: var(--fs-xs); }
+.abnormal-target[aria-pressed="true"] strong { color: var(--accent); }
+.scene-inspector { display: grid; gap: 12px; min-width: 0; }
+.scene-detail, .scene-inspector #abnormal-camera-panel { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--bg-3); }
+.scene-detail-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; }
+.scene-detail-heading h2 { margin: 0; font-size: var(--fs-md); }
+.scene-detail-status { flex-shrink: 0; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: var(--fs-xs); }
+.scene-detail-status[data-error="true"] { background: var(--danger-soft); color: var(--danger); }
+.scene-facts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr)); gap: 8px 14px; margin: 12px 0; }
+.scene-facts dt, .scene-facts small { color: var(--text-3); font-size: var(--fs-xs); }
+.scene-facts dd { margin: 2px 0 0; font: var(--fs-sm) var(--font-mono); overflow-wrap: anywhere; }
+.scene-detail-error { margin: 0 0 10px; color: var(--danger); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.scene-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+.scene-detail-actions button { min-height: 30px; padding: 3px 10px; font-size: var(--fs-xs); }
+.scene-detail-actions .abnormal-remove { margin-inline-start: auto; border-color: var(--danger-line); background: transparent; color: var(--danger); }
+.scene-inspector #abnormal-camera-panel .camera-view { aspect-ratio: 16 / 9; }
+
+/* 地图对象：搜索、功能区筛选、选中对象详情 */
+.map-toolbar { display: grid; gap: 8px; }
+.map-query { position: relative; }
+.map-query svg { position: absolute; left: 10px; width: 14px; height: 14px; color: var(--text-3); pointer-events: none; }
+.map-query input[type="search"] { padding-left: 30px; }
+.map-matches:has(.results:empty) { display: none; }
+.results { max-height: 220px; overflow: auto; }
+.result { display: block; width: 100%; padding: 7px 8px; border: 0; border-bottom: 1px solid var(--line-soft); border-radius: 0; background: transparent; font-size: var(--fs-xs); text-align: left; }
+.result small { display: block; color: var(--text-3); font-size: var(--fs-xs); }
+.map-tools-panel .section-heading { justify-content: space-between; }
+#export { padding: 3px 10px; font-size: var(--fs-xs); }
+#export:disabled { display: none; }
+.object-detail { color: var(--text-2); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.object-detail > strong { display: inline; margin-inline-end: 8px; color: var(--text-1); font-size: 16px; }
+.object-detail > span { font-family: var(--font-mono); }
+.object-detail dl { grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: 8px 14px; }
+.object-detail dl > div { min-width: 0; }
+.object-detail dt { font-size: var(--fs-xs); }
+.object-detail dd { color: var(--text-1); }
+.related { display: grid; gap: 6px; margin-top: 12px; }
+.related b { color: var(--text-2); font-weight: 500; }
+.related .result { border: 1px solid var(--line); border-radius: var(--radius-sm); }
+
+@media (max-width: 1199px) {
+  .rail-content { overflow: hidden; }
+}

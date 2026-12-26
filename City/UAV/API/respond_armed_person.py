@@ -18,7 +18,7 @@ from Web.utils.people_state import get_person_state
 from .fly_to_point import _world_position
 from ..runtime.airsim_client import AirSimClient
 from ..runtime.airsim_state import WorldFrame, vehicle_name, editor_log, _run_ue_json
-from ..runtime.flight_control import FlightControl, vehicle_lock
+from ..runtime.flight_control import FlightControl, return_after_failure, vehicle_lock
 from ..utils.plan_flight_path import _clear_path, _positive, _xyz, plan_flight_path
 from ..utils.select_UAV import _reserve_nearest_UAV
 
@@ -263,7 +263,7 @@ def respond_armed_person(drone_id, person_id, max_height, flight_speed=25.0, *, 
                 except Exception as error:
                     raise RuntimeError(f"目标已处置，返航降落失败（{error}）") from error
                 _phase("resolved")
-            except BaseException:
+            except BaseException as error:
                 if flight is not None:
                     try:
                         flight.stop()
@@ -275,7 +275,11 @@ def respond_armed_person(drone_id, person_id, max_height, flight_speed=25.0, *, 
                         _external(client, person_id, False)
                     except Exception:
                         logger.exception("演示失败后的清理未完成")
-                raise
+                failure = return_after_failure(flight, speed, error, lambda: logger.warning(
+                    "现场处置失败，正在返航", extra={"response_phase": "recovering", "failure": str(error)}))
+                if failure is error:
+                    raise
+                raise failure from error
             finally:
                 lock.release()
     finally:

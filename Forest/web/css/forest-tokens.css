@@ -1,0 +1,7 @@
+/* 森林专用颜色（火情与地图符号，与 map.js 画布颜色一致）。通用变量在 /shared/css/tokens.css。 */
+:root {
+  --fire: #ff854a;
+  --fire-strong: #ff5e28;
+  --smoke: #94b4d5;
+  --road: #fce7be;
+}

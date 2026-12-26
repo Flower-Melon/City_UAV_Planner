@@ -1,5 +1,6 @@
 """无人机飞行执行与共用任务锁；调用者负责持有对应无人机的锁。"""
 
+from collections import deque
 import errno
 import hashlib
 import math
@@ -10,7 +11,7 @@ import threading
 import time
 
 from .airsim_state import uses_pose_flight, vector
-from ..utils.plan_flight_path import _coordinates, _positive, plan_flight_path
+from ..utils.plan_flight_path import _coordinates, _positive, clearance_height, plan_flight_path
 
 if os.name == "nt":
     import msvcrt
@@ -116,6 +117,10 @@ def pose_yaw(pose):
     return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
 
 
+class CollisionError(RuntimeError):
+    pass
+
+
 def wait_for_flight_tick(started):
     time.sleep(max(0, FLIGHT_PERIOD - (time.monotonic() - started)))
 
@@ -136,6 +141,8 @@ class FlightControl:
         self.collision_timestamp = None
         self.next_state_check = 0.0
         self.last_pose_at = 0.0
+        # 最近飞过的位置（约每米一个），碰撞后沿原路退开。
+        self.trail = deque(maxlen=6)
 
     def prepare(self):
         """从当前 UE 位姿接管。外部物理模式让悬停和进程退出后的位姿稳定。"""
@@ -169,7 +176,7 @@ class FlightControl:
         if (collision.get("has_collided") and collision.get("time_stamp") != self.collision_timestamp):
             self.collision_timestamp = collision.get("time_stamp")
             self.stop()
-            raise RuntimeError(f"{self.name} 检测到碰撞，飞行停止")
+            raise CollisionError(f"{self.name} 检测到碰撞，飞行停止")
 
     def _check_control(self):
         if not self.client.call("isApiControlEnabled", self.name):
@@ -209,6 +216,8 @@ class FlightControl:
                 "position": dict(zip(_AXES, self._ned(position))),
                 "orientation": dict(_ZERO, w_val=math.cos(heading / 2), z_val=math.sin(heading / 2)),
             }, ignore_collision=self.ignore_collision)
+            if not self.trail or math.dist(self.trail[-1], self.position) >= 1.0:
+                self.trail.append(self.position)
             self.position, self.yaw = position, heading
             self.last_pose_at = now
         return arrived and (yaw is None or abs(turn) <= angle_limit)
@@ -297,6 +306,31 @@ class FlightControl:
         self.fly_route(plan_flight_path(self.position, approach, max_height, flight_speed))
         self.land(home[:2], speed=min(2.0, flight_speed))
 
+    def back_off(self):
+        """碰撞后沿刚飞过的路退开几米；这段路已走过，期间不检查碰撞。"""
+        ignored, self.ignore_collision = self.ignore_collision, True
+        try:
+            for point in reversed(tuple(self.trail)):
+                self.move_to(point, 2.0, yaw=self.yaw)
+        finally:
+            self.ignore_collision = ignored
+            if not ignored:
+                self.collision_timestamp = self.client.call("simGetCollisionInfo", self.name).get("time_stamp")
+
+    def recover_home(self, flight_speed):
+        """任务失败后返航：先升到沿途楼顶以上，再直飞停机位上空降落。"""
+        home = self.frame.home(self.name)
+        if math.dist(self.position, home) <= 0.75:
+            self.move_to(home, 1.0)
+            self.finish_landing(home)
+            return
+        vertical = min(15.0, flight_speed)
+        altitude = clearance_height(self.position[:2], home[:2], max(self.position[2], home[2] + 15.0))
+        self.climb(altitude, vertical)
+        self.move_to((*home[:2], altitude), flight_speed)
+        self.climb(home[2] + 3.0, vertical)
+        self.land(home[:2])
+
     def land(self, home_xy, *, speed=2.0):
         home = self.frame.home(self.name)
         if (math.dist(self.position[:2], home_xy) > self.route_tolerance
@@ -319,3 +353,35 @@ class FlightControl:
             if math.dist(self.position, actual) > 0.15:
                 write_pose(self.client, self.name, pose, ignore_collision=self.ignore_collision)
                 self.position, self.yaw = actual, pose_yaw(pose)
+
+
+def return_after_failure(flight, flight_speed, error, on_start=None):
+    """任务失败后自动返航，返回应向上抛出的异常。
+
+    未接管、控制权已被收回（停止或复位）或人为中断时不返航；返航只尝试一次。
+    """
+    if flight is None or not isinstance(error, Exception):
+        return error
+    try:
+        flight.stop()
+    except Exception:
+        pass
+    if not flight.controlling:
+        return error
+    try:
+        flight._check_control()
+    except Exception:
+        return error
+    try:
+        if on_start is not None:
+            on_start()
+        if isinstance(error, CollisionError):
+            flight.back_off()
+        flight.recover_home(flight_speed)
+    except Exception as failure:
+        try:
+            flight.stop()
+        except Exception:
+            pass
+        return RuntimeError(f"{error}；{flight.name}自动返航未完成，已停在原地，请全局复位（{failure}）")
+    return RuntimeError(f"{error}；{flight.name}已自动返航")

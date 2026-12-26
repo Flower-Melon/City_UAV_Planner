@@ -8,16 +8,12 @@
   const fullscreen = $('workspace-fullscreen');
   let awaitingStartupMission = true, startAtSchool = false, mapUsed = false;
 
-  class WorkspaceDock {
+  // 右栏标签页：机队 / 演示场景 / 地图对象，始终展开。
+  class WorkspaceRail {
     constructor() {
-      this.content = $('workspace-dock-content');
-      this.toggle = $('workspace-dock-toggle');
+      this.content = document.querySelector('.workspace-rail');
       this.tabs = [...document.querySelectorAll('.workspace-tabs [role="tab"]')];
       this.active = this.tabs.find(tab => tab.getAttribute('aria-selected') === 'true');
-      this.toggle.addEventListener('click', () => {
-        this.interacted = true;
-        this.setOpen(this.content.hidden);
-      });
       for (const [index, tab] of this.tabs.entries()) {
         tab.addEventListener('click', () => this.show(tab));
         tab.addEventListener('keydown', event => {
@@ -33,30 +29,47 @@
     }
 
     show(tab) {
-      this.interacted = true;
-      this.setOpen(true, tab);
-      if (compact.matches) this.content.scrollIntoView({block: 'nearest'});
-    }
-
-    setOpen(open, tab = this.active) {
-      const changed = this.content.hidden !== !open || tab !== this.active;
+      const changed = tab !== this.active;
       this.active = tab;
-      this.content.hidden = !open;
-      this.toggle.setAttribute('aria-expanded', String(open));
-      this.toggle.querySelector('span').textContent = open ? '收起工具面板' : '展开工具面板';
       for (const item of this.tabs) {
         const active = item === tab;
         item.setAttribute('aria-selected', String(active));
         item.tabIndex = active ? 0 : -1;
-        $(item.getAttribute('aria-controls')).hidden = !open || !active;
+        $(item.getAttribute('aria-controls')).hidden = !active;
       }
+      if (compact.matches) this.content.scrollIntoView({block: 'nearest'});
       if (changed) window.dispatchEvent(new CustomEvent('sidebar:change', {
-        detail: {panel: open ? tab.getAttribute('aria-controls') : null}
+        detail: {panel: tab.getAttribute('aria-controls')}
       }));
     }
   }
 
-  const dock = new WorkspaceDock();
+  const dock = new WorkspaceRail();
+
+  // 地图右上角的图层浮层。
+  const layerButton = $('stage-layers'), layerPopover = $('layer-popover');
+  function setLayersOpen(open) {
+    layerPopover.hidden = !open;
+    layerButton.setAttribute('aria-expanded', String(open));
+  }
+  layerButton.addEventListener('click', () => setLayersOpen(layerPopover.hidden));
+  document.addEventListener('pointerdown', event => {
+    if (!layerPopover.hidden && !layerPopover.contains(event.target) && !layerButton.contains(event.target))
+      setLayersOpen(false);
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !layerPopover.hidden) { setLayersOpen(false); layerButton.focus(); }
+  });
+
+  // 顶栏任务状态：同步巡查助手里的执行状态文字。
+  const missionStatus = $('llm-status'), missionPill = $('workspace-mission');
+  function syncMissionPill() {
+    missionPill.dataset.state = missionStatus.dataset.state || 'idle';
+    $('workspace-mission-text').textContent = missionStatus.textContent.trim() || '等待任务';
+  }
+  new MutationObserver(syncMissionPill).observe(missionStatus,
+    {attributes: true, attributeFilter: ['data-state'], childList: true, characterData: true, subtree: true});
+  syncMissionPill();
 
   function openSchoolOverview() {
     if (!startAtSchool || mapUsed || !window.liveMap.isReady()) return;
@@ -123,7 +136,6 @@
       pursuit && !['complete', 'failed', 'stopped'].includes(pursuit.status));
     if (running) {
       stage.closest('main').removeAttribute('data-map-home');
-      if (!dock.interacted) dock.setOpen(false);
       return;
     }
     startAtSchool = true;
@@ -161,4 +173,16 @@
   });
   document.addEventListener('fullscreenchange', updateFullscreen);
   updateFullscreen();
+
+  // 宽屏左栏 / 右栏宽度：拖动分隔线或方向键调整，双击（Enter / Home）恢复默认；主视图至少留 520 px，宽度存本机（/shared/js/splitters.js）。
+  UavSplitters.columns({
+    workspace: document.querySelector('.workspace'),
+    wide: matchMedia('(min-width: 1200px)'),
+    columns: [
+      {splitter: $('mission-splitter'), name: '--mission-w', key: 'city-layout-mission-w', min: 260, max: 560, sign: 1,
+        element: $('llm-panel')},
+      {splitter: $('rail-splitter'), name: '--rail-w', key: 'city-layout-rail-w', min: 280, max: 640, sign: -1,
+        element: document.querySelector('.workspace-rail')},
+    ],
+  });
 })();

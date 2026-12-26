@@ -1,24 +1,12 @@
 :root {
   color-scheme: dark;
-  --shell: #111c26;
-  --stage: #122330;
-  --panel: #192b38;
-  --surface: #1e2c37;
-  --raised: #253642;
-  --ink: #edf2f5;
-  --quiet: #aebdc8;
-  --line: #344956;
-  --teal: #abe0d3;
-  --mint: #77e0be;
-  --gold: #f6c276;
-  --danger: #f2a898;
   font:
     14px/1.55 'Segoe UI',
     'Microsoft YaHei UI',
     'Microsoft YaHei',
     sans-serif;
-  color: var(--ink);
-  background: var(--shell);
+  color: var(--text-1);
+  background: var(--bg-1);
 }
 
 * {
@@ -35,8 +23,8 @@ p {
 }
 
 body {
-  background: var(--shell);
-  color: var(--ink);
+  background: var(--bg-1);
+  color: var(--text-1);
 }
 
 [hidden] {
@@ -78,10 +66,10 @@ textarea {
 }
 
 button {
-  border: 1px solid #3c5260;
+  border: 1px solid var(--line);
   border-radius: 7px;
-  background: #233743;
-  color: var(--ink);
+  background: var(--line);
+  color: var(--text-1);
   padding: 6px 11px;
   cursor: pointer;
   white-space: nowrap;
@@ -93,8 +81,8 @@ button {
 }
 
 button:hover:not(:disabled) {
-  background: #2c4452;
-  border-color: #547283;
+  background: var(--line);
+  border-color: var(--text-3);
 }
 
 button:disabled,
@@ -110,33 +98,33 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 summary:focus-visible {
-  outline: 2px solid #8adbc7;
+  outline: 2px solid var(--accent-hover);
   outline-offset: 2px;
 }
 
 button.primary {
-  border-color: #81d7c2;
-  background: #81d7c2;
-  color: #10322d;
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+  color: var(--accent-soft);
   font-weight: 650;
 }
 
 button.primary:hover:not(:disabled) {
-  background: #a3ebd9;
-  border-color: #a3ebd9;
-  color: #0b2622;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--accent-ink);
 }
 
 button.danger {
-  color: #f2b6a7;
-  border-color: #5e4443;
-  background: #2b262a;
+  color: var(--danger);
+  border-color: var(--danger-line);
+  background: var(--bg-3);
 }
 
 button.danger:hover:not(:disabled) {
-  background: #443134;
-  border-color: #895957;
-  color: #ffd5cb;
+  background: var(--danger-line);
+  border-color: var(--danger-line);
+  color: var(--text-1);
 }
 
 .full {
@@ -151,9 +139,9 @@ button.danger:hover:not(:disabled) {
   gap: 12px;
   height: 54px;
   padding: 0 18px;
-  background: var(--shell);
-  color: #fff;
-  border-bottom: 1px solid #30414d;
+  background: var(--bg-1);
+  color: var(--text-1);
+  border-bottom: 1px solid var(--line);
 }
 
 .app-brand,
@@ -183,9 +171,9 @@ button.danger:hover:not(:disabled) {
   height: 34px;
   place-items: center;
   border-radius: 9px;
-  background: #203b3e;
-  border: 1px solid #355d5b;
-  color: var(--mint);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-soft);
+  color: var(--accent);
 }
 
 .app-mark svg {
@@ -202,7 +190,7 @@ button.danger:hover:not(:disabled) {
   align-items: center;
   gap: 8px;
   margin-inline-end: 4px;
-  color: #d3dde2;
+  color: var(--text-1);
   font-size: 12px;
   white-space: nowrap;
 }
@@ -212,16 +200,16 @@ button.danger:hover:not(:disabled) {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #8ca4b1;
+  background: var(--text-3);
 }
 
 .connection-state[data-state='online']::before {
-  background: var(--mint);
-  box-shadow: 0 0 0 4px #77e0be22;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 13%, transparent);
 }
 
 .connection-state[data-state='offline']::before {
-  background: #f3ac70;
+  background: var(--warn);
 }
 
 .app-status .readout,
@@ -230,29 +218,29 @@ button.danger:hover:not(:disabled) {
   align-items: center;
   gap: 6px;
   padding: 5px 10px;
-  border-color: #3a4b55;
-  background: #1b2b36;
-  color: #d3e1e7;
+  border-color: var(--line);
+  background: var(--bg-4);
+  color: var(--text-1);
   font-size: 12px;
   white-space: nowrap;
 }
 
 .app-status .readout:hover:not(:disabled),
 .app-status .header-action:hover:not(:disabled) {
-  background: #273e4b;
-  border-color: #537180;
-  color: #f4fafc;
+  background: var(--line);
+  border-color: var(--text-3);
+  color: var(--text-1);
 }
 
 .app-status .readout svg,
 .app-status .header-action svg {
   width: 15px;
   height: 15px;
-  color: var(--mint);
+  color: var(--accent);
 }
 
 .readout strong {
-  color: #f4fafc;
+  color: var(--text-1);
   font: 600 13px Consolas, monospace;
 }
 
@@ -292,8 +280,8 @@ button.danger:hover:not(:disabled) {
   isolation: isolate;
   display: grid;
   grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
-  background: var(--stage);
-  color: #e4edf1;
+  background: var(--bg-0);
+  color: var(--text-1);
 }
 
 .stage-heading {
@@ -305,7 +293,7 @@ button.danger:hover:not(:disabled) {
   min-width: 0;
   gap: 8px 12px;
   padding: 8px 13px;
-  background: var(--panel);
+  background: var(--bg-2);
   border-bottom: 1px solid var(--line);
 }
 
@@ -326,7 +314,7 @@ button.danger:hover:not(:disabled) {
 }
 
 .stage-heading h2 svg {
-  color: #a8c5d2;
+  color: var(--text-2);
 }
 
 .stage-aoi-badge {
@@ -338,23 +326,23 @@ button.danger:hover:not(:disabled) {
   white-space: nowrap;
   padding: 2px 8px;
   border-radius: 5px;
-  border: 1px solid #385b5b;
-  background: #1b363a;
-  color: var(--mint);
+  border: 1px solid var(--accent-soft);
+  background: var(--accent-soft);
+  color: var(--accent);
   font-size: 11px;
   font-weight: 600;
 }
 
 .stage-aoi-badge[data-ready='false'] {
-  border-color: #6a443c;
-  background: #33201e;
-  color: #ffba9e;
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .stage-aoi-badge[data-ready='draft'] {
-  border-color: #655235;
-  background: #2f281b;
-  color: #f3c68f;
+  border-color: var(--warn-line);
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 
 .stage-actions,
@@ -377,19 +365,19 @@ button.danger:hover:not(:disabled) {
   align-items: center;
   gap: 5px;
   padding: 4px 9px;
-  border-color: #3d525f;
+  border-color: var(--line);
   border-radius: 6px;
-  color: #d3e0e8;
-  background: #233743;
+  color: var(--text-1);
+  background: var(--line);
   font-size: 11px;
   white-space: nowrap;
 }
 
 .stage-view:hover:not(:disabled),
 .stage-view[aria-pressed='true'] {
-  border-color: #5b887f;
-  background: #2b4a4d;
-  color: #bef6e4;
+  border-color: var(--text-3);
+  background: var(--accent-soft);
+  color: var(--accent-hover);
 }
 
 .stage-view svg {
@@ -426,10 +414,10 @@ button.danger:hover:not(:disabled) {
   position: relative;
   min-height: 0;
   overflow: hidden;
-  background-color: #0e1c24;
+  background-color: var(--bg-2);
   background-image:
-    linear-gradient(#a8cacd0a 1px, transparent 1px),
-    linear-gradient(90deg, #a8cacd0a 1px, transparent 1px);
+    linear-gradient(color-mix(in srgb, var(--text-2) 4%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--text-2) 4%, transparent) 1px, transparent 1px);
   background-position: center;
   background-size: 36px 36px;
 }
@@ -462,11 +450,11 @@ button.danger:hover:not(:disabled) {
   display: flex;
   gap: 2px;
   padding: 3px;
-  border: 1px solid #47606f;
+  border: 1px solid var(--line);
   border-radius: 8px;
-  background: #172731eb;
+  background: color-mix(in srgb, var(--bg-3) 92%, transparent);
   pointer-events: auto;
-  box-shadow: 0 4px 16px #06101750;
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--bg-0) 31%, transparent);
 }
 
 .map-tools button {
@@ -477,13 +465,13 @@ button.danger:hover:not(:disabled) {
   padding: 0;
   border: 0;
   border-radius: 5px;
-  color: #e6f1f5;
+  color: var(--text-1);
   background: transparent;
   font-size: 15px;
 }
 
 .map-tools button:hover:not(:disabled) {
-  background: #324f5c;
+  background: var(--line);
 }
 
 .map-scale-bar {
@@ -491,16 +479,16 @@ button.danger:hover:not(:disabled) {
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  border: 1px solid #3c5360;
+  border: 1px solid var(--line);
   border-radius: 7px;
-  background: #172731e0;
-  color: #cfe0e6;
+  background: color-mix(in srgb, var(--bg-3) 88%, transparent);
+  color: var(--text-1);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
 .north-tag {
-  color: var(--mint);
+  color: var(--accent);
   font-weight: 650;
 }
 
@@ -518,10 +506,10 @@ button.danger:hover:not(:disabled) {
   z-index: 2;
   max-width: min(360px, calc(100% - 210px));
   padding: 6px 11px;
-  border: 1px solid #3c5360;
+  border: 1px solid var(--line);
   border-radius: 7px;
-  background: #172731e8;
-  color: #d9eaef;
+  background: color-mix(in srgb, var(--bg-3) 91%, transparent);
+  color: var(--text-1);
   font-size: 12px;
   pointer-events: none;
 }
@@ -536,10 +524,10 @@ button.danger:hover:not(:disabled) {
   min-width: 0;
   min-height: 36px;
   padding: 6px 12px;
-  background: var(--panel);
+  background: var(--bg-2);
   border-top: 1px solid var(--line);
   font-size: 11px;
-  color: #bdcdd5;
+  color: var(--text-2);
 }
 
 .map-key {
@@ -566,43 +554,43 @@ button.danger:hover:not(:disabled) {
   width: 12px;
   height: 3px;
   border-radius: 2px;
-  background: #fce7be;
+  background: var(--road);
 }
 
 .map-key .key-fire::before {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #ff5e28;
-  border: 1px solid #fff;
+  background: var(--fire-strong);
+  border: 1px solid var(--text-1);
 }
 
 .map-key .key-smoke::before {
   width: 7px;
   height: 7px;
   transform: rotate(45deg);
-  background: #94b4d5;
-  border: 1px solid #fff;
+  background: var(--smoke);
+  border: 1px solid var(--text-1);
 }
 
 .map-key .key-drone::before {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #80e8c7;
-  border: 1px solid #103735;
+  background: var(--accent);
+  border: 1px solid var(--accent-soft);
 }
 
 .map-key .key-plan::before {
   width: 14px;
   height: 0;
-  border-top: 2px dashed #87ffe5;
+  border-top: 2px dashed var(--accent-hover);
 }
 
 .map-key .key-done::before {
   width: 14px;
   height: 2px;
-  background: #87ffe5;
+  background: var(--accent-hover);
 }
 
 .map-key[data-legend-mode='scene'] .key-plan,
@@ -613,7 +601,7 @@ button.danger:hover:not(:disabled) {
 #coords {
   margin-left: auto;
   font: 11px Consolas, monospace;
-  color: #c2d4dc;
+  color: var(--text-1);
   white-space: nowrap;
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -625,7 +613,7 @@ button.danger:hover:not(:disabled) {
   min-width: 0;
   min-height: 0;
   border-inline-start: 1px solid var(--line);
-  background: var(--panel);
+  background: var(--bg-2);
 }
 
 .stage-drone-view {
@@ -651,7 +639,7 @@ button.danger:hover:not(:disabled) {
   align-items: center;
   gap: 7px;
   min-width: 0;
-  color: #bbd3df;
+  color: var(--text-2);
   font-size: 12px;
 }
 
@@ -659,23 +647,23 @@ button.danger:hover:not(:disabled) {
   width: auto;
   min-width: 0;
   max-width: 130px;
-  border: 1px solid #3d525f;
+  border: 1px solid var(--line);
   border-radius: 5px;
   padding: 4px 6px;
-  color: #edf4f7;
-  background: #233743;
+  color: var(--text-1);
+  background: var(--line);
   font: inherit;
 }
 
 #stage-camera-role {
   white-space: nowrap;
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .camera-view {
   position: relative;
   aspect-ratio: 16 / 9;
-  background: #0d1922;
+  background: var(--bg-2);
   overflow: hidden;
 }
 
@@ -704,7 +692,7 @@ button.danger:hover:not(:disabled) {
   display: grid;
   place-items: center;
   padding: 12px;
-  color: #a9bec9;
+  color: var(--text-2);
   font-size: 12px;
   text-align: center;
 }
@@ -715,8 +703,8 @@ button.danger:hover:not(:disabled) {
   top: 6px;
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(6, 15, 22, 0.72);
-  color: #e6f2f5;
+  background: color-mix(in srgb, var(--bg-0) 72%, transparent);
+  color: var(--text-1);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
@@ -728,18 +716,18 @@ button.danger:hover:not(:disabled) {
 /* Dialogs (Dark Slate) */
 dialog {
   padding: 0;
-  border: 1px solid #3d5260;
+  border: 1px solid var(--line);
   border-radius: 12px;
-  background: #1a2833;
-  color: var(--ink);
+  background: var(--bg-3);
+  color: var(--text-1);
   color-scheme: dark;
-  box-shadow: 0 22px 70px #040a10ad;
+  box-shadow: 0 22px 70px color-mix(in srgb, var(--bg-0) 68%, transparent);
   max-width: 94vw;
   max-height: 92dvh;
 }
 
 dialog::backdrop {
-  background: #050d14b8;
+  background: color-mix(in srgb, var(--bg-0) 72%, transparent);
 }
 
 .console-dialog {
@@ -753,7 +741,7 @@ dialog::backdrop {
   gap: 10px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--line);
-  background: #1e2e3a;
+  background: var(--bg-4);
 }
 
 .console-dialog-heading h2 {
@@ -783,10 +771,10 @@ dialog::backdrop {
   flex: 1;
   min-width: 0;
   padding: 7px 9px;
-  border: 1px solid #3c5260;
+  border: 1px solid var(--line);
   border-radius: 7px;
-  background: #122029;
-  color: var(--ink);
+  background: var(--bg-2);
+  color: var(--text-1);
 }
 
 .console-dialog-actions {
@@ -802,7 +790,7 @@ dialog::backdrop {
 
 .picture-frame {
   padding: 12px;
-  background: #0d1820;
+  background: var(--bg-1);
   display: grid;
   place-items: center;
 }
@@ -818,7 +806,7 @@ dialog::backdrop {
 .picture-error {
   margin: 0;
   padding: 36px 24px;
-  color: var(--quiet);
+  color: var(--text-2);
   font-size: 13px;
   text-align: center;
 }
@@ -842,7 +830,7 @@ dialog::backdrop {
 
 .fleet-flight-heading {
   border-bottom: 1px solid var(--line);
-  background: #1e2e3a;
+  background: var(--bg-4);
 }
 
 .fleet-flight-heading h2 {
@@ -858,14 +846,14 @@ dialog::backdrop {
   padding: 0;
   border-color: transparent;
   background: transparent;
-  color: var(--quiet);
+  color: var(--text-2);
   font-size: 22px;
   line-height: 1;
 }
 
 #fleet-flight-close:hover {
-  color: var(--ink);
-  background: #2b3f4d;
+  color: var(--text-1);
+  background: var(--line);
 }
 
 .fleet-flight-body {
@@ -881,8 +869,8 @@ dialog::backdrop {
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #223340;
-  color: var(--ink);
+  background: var(--line-soft);
+  color: var(--text-1);
   font-size: 13px;
 }
 
@@ -891,10 +879,10 @@ dialog::backdrop {
   min-width: 118px;
   max-width: 100%;
   padding: 5px 8px;
-  border: 1px solid #3f5866;
+  border: 1px solid var(--line);
   border-radius: 6px;
-  background: #14222c;
-  color: var(--ink);
+  background: var(--bg-3);
+  color: var(--text-1);
   font-size: 13px;
   font-weight: 650;
 }
@@ -919,7 +907,7 @@ dialog::backdrop {
   display: grid;
   min-width: 0;
   gap: 5px;
-  color: var(--ink);
+  color: var(--text-1);
   font-size: 12px;
   font-weight: 600;
 }
@@ -927,7 +915,7 @@ dialog::backdrop {
 .fleet-flight-hint {
   display: block;
   margin-top: 5px;
-  color: var(--quiet);
+  color: var(--text-2);
   font-size: 11px;
   line-height: 1.45;
 }
@@ -938,14 +926,14 @@ dialog::backdrop {
   gap: 6px;
   min-width: 0;
   padding: 9px 11px;
-  border: 1px solid #3c5463;
+  border: 1px solid var(--line);
   border-radius: 8px;
-  background: #13212b;
+  background: var(--bg-3);
 }
 
 .fleet-flight-input:focus-within {
-  border-color: var(--mint);
-  background: #0f1b24;
+  border-color: var(--accent);
+  background: var(--bg-2);
 }
 
 .fleet-flight-input input {
@@ -955,7 +943,7 @@ dialog::backdrop {
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--ink);
+  color: var(--text-1);
   font-size: 18px;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
@@ -966,7 +954,7 @@ dialog::backdrop {
 }
 
 .fleet-flight-input small {
-  color: var(--quiet);
+  color: var(--text-2);
   font-size: 11px;
   white-space: nowrap;
 }
@@ -974,11 +962,11 @@ dialog::backdrop {
 .fleet-flight-footer {
   flex-wrap: wrap;
   border-top: 1px solid var(--line);
-  background: #1e2e3a;
+  background: var(--bg-4);
 }
 
 .fleet-flight-footer p {
-  color: var(--quiet);
+  color: var(--text-2);
   font-size: 12px;
 }
 
@@ -997,14 +985,14 @@ dialog::backdrop {
 
 .fleet-flight-footer button[type='submit'] {
   min-width: 64px;
-  border-color: #81d7c2;
-  background: #81d7c2;
-  color: #10322d;
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+  color: var(--accent-soft);
   font-weight: 650;
 }
 
 .fleet-flight-footer button[type='submit']:hover:not(:disabled) {
-  background: #a3ebd9;
+  background: var(--accent-hover);
 }
 
 /* Responsive */
@@ -1143,5 +1131,5 @@ dialog::backdrop {
 
 :fullscreen {
   overflow: auto;
-  background: var(--shell);
+  background: var(--bg-1);
 }

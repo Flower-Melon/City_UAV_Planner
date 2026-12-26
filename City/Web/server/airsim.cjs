@@ -45,7 +45,7 @@ module.exports = class AirsimController {
 
   startBridge() {
     if (this.closed || this.bridge || Date.now() < this.nextBridgeStart) return;
-    const child = this.spawnProcess('python', ['-u', path.join(this.root, 'Web', 'utils', 'airsim_bridge.py')], {
+    const child = this.spawnProcess(process.env.CITY_UAV_PYTHON || 'python', ['-u', path.join(this.root, 'Web', 'utils', 'airsim_bridge.py')], {
       cwd: this.root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
       env: {...process.env, PYTHONIOENCODING: 'utf-8'}
     });
@@ -99,10 +99,11 @@ module.exports = class AirsimController {
   broadcast(camera, jpeg, capturedAt) {
     if (!this.streams.size) return;
     const head = Buffer.from(`--${BOUNDARY}\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n` +
+      `X-Drone: ${encodeURIComponent(String(camera))}\r\n` +
       `X-Frame-Time: ${capturedAt}\r\nX-Sent-Time: ${Date.now()}\r\n\r\n`);
     const part = Buffer.concat([head, jpeg, Buffer.from('\r\n')]);
     for (const client of this.streams) {
-      if (client.camera !== camera) continue;
+      if (!client.cameras.has(camera)) continue;
       if (client.busy) { client.dropped++; continue; }
       if (!client.response.write(part)) {
         client.busy = true;
@@ -112,13 +113,20 @@ module.exports = class AirsimController {
   }
 
   openStream(request, response, url) {
-    const camera = url.searchParams.get('camera') || this.selectedCamera;
-    if (camera.length > 128 || /[^\w.-]/.test(camera)) { send(response, 400, {error: '无效的无人机名称'}); return; }
+    // cameras=A,B,C：一条连接合并传多架画面，每帧带 X-Drone 头区分；
+    // 浏览器对同一地址最多 6 个连接，监控墙逐架开流会挤掉状态轮询。
+    const names = (url.searchParams.get('cameras') || url.searchParams.get('camera') || this.selectedCamera)
+      .split(',').filter(Boolean);
+    if (!names.length || names.length > 64 || names.some(name => name.length > 128 || /[^\w.-]/.test(name))) {
+      send(response, 400, {error: '无效的无人机名称'}); return;
+    }
     response.writeHead(200, {'Content-Type': `multipart/x-mixed-replace; boundary=${BOUNDARY}`,
       'Cache-Control': 'no-store', Connection: 'keep-alive'});
     // mode：capture 出图，off 连上但不出图（测基线用）；fps 默认 30，0 为每帧。
     const fps = url.searchParams.get('fps');
-    const client = {response, camera, busy: false, dropped: 0,
+    // width：采集分辨率（16:9，缺省 960）；多个连接取最大值。
+    const width = Math.max(160, Math.min(1920, Number(url.searchParams.get('width')) || 960));
+    const client = {response, cameras: new Set(names), width, busy: false, dropped: 0,
       mode: url.searchParams.get('mode') === 'off' ? 'off' : 'capture',
       fps: fps === null ? 30 : Math.max(0, Math.min(120, Number(fps) || 0))};
     this.streams.add(client);
@@ -126,14 +134,20 @@ module.exports = class AirsimController {
     this.updateUe();
   }
 
-  // UE当前只有一个采集相机；收到对应帧后切换到下一架，并按帧内身份分发。
+  // UE只有一个采集相机，帧按帧内身份分发。多架时把机单（drones）一次发给 UE，由 UE 每采一帧换下一架
+  // （12-17 起的 CityNPC，帧头带 rot）；旧版 UE 不认 drones，仍由这里收到对应帧后遥控切到下一架。
   selectUeCamera(advance = false) {
     const ue = this.ue;
     if (!ue?.wanted.length) return;
+    const capture = ue.wanted.filter(item => item.mode === 'capture');
+    const rotate = capture.length > 1;
     const index = ue.wanted.findIndex(item => item.camera === ue.camera);
-    const wanted = ue.wanted[advance ? (index + 1) % ue.wanted.length : Math.max(0, index)];
+    const wanted = rotate && ue.rotates ? capture[0] :
+      ue.wanted[advance ? (index + 1) % ue.wanted.length : Math.max(0, index)];
     const fps = ue.wanted.some(item => item.fps === 0) ? 0 : Math.max(...ue.wanted.map(item => item.fps));
-    const control = JSON.stringify({drone: wanted.camera, mode: wanted.mode, fps}) + '\n';
+    const width = Math.max(0, ...ue.wanted.map(item => item.width || 0));
+    const control = JSON.stringify({drone: wanted.camera, ...(rotate ? {drones: capture.map(item => item.camera)} : {}),
+      mode: rotate && ue.rotates ? 'capture' : wanted.mode, fps, ...(width ? {width} : {})}) + '\n';
     ue.camera = wanted.camera;
     if (ue.control !== control) {
       ue.control = control; ue.switchedAt = Date.now();
@@ -152,10 +166,13 @@ module.exports = class AirsimController {
     }
     const cameras = new Map();
     for (const client of clients) {
-      const previous = cameras.get(client.camera);
-      cameras.set(client.camera, {camera: client.camera,
-        mode: client.mode === 'capture' || previous?.mode === 'capture' ? 'capture' : 'off',
-        fps: client.fps === 0 || previous?.fps === 0 ? 0 : Math.max(client.fps, previous?.fps || 0)});
+      for (const camera of client.cameras) {
+        const previous = cameras.get(camera);
+        cameras.set(camera, {camera,
+          mode: client.mode === 'capture' || previous?.mode === 'capture' ? 'capture' : 'off',
+          fps: client.fps === 0 || previous?.fps === 0 ? 0 : Math.max(client.fps, previous?.fps || 0),
+          width: Math.max(client.width, previous?.width || 0)});
+      }
     }
     const wanted = [...cameras.values()];
     if (this.ue) {
@@ -169,7 +186,7 @@ module.exports = class AirsimController {
     socket.setNoDelay(true);
     socket.on('connect', () => { ue.connected = true; socket.write(ue.control); });
     ue.watchdog = setInterval(() => {
-      if (this.ue === ue && Date.now() - ue.switchedAt > 1000) this.selectUeCamera(true);
+      if (this.ue === ue && !ue.rotates && Date.now() - ue.switchedAt > 1000) this.selectUeCamera(true);
     }, 500);
     ue.watchdog.unref();
     socket.on('data', chunk => {
@@ -186,7 +203,9 @@ module.exports = class AirsimController {
         ue.buffer = ue.buffer.subarray(8 + headLength + imageLength);
         this.frames.set(head.drone, {data: jpeg, updated_at: head.t || Date.now(), width: head.w, height: head.h});
         this.broadcast(head.drone, jpeg, head.t || Date.now());
-        if (this.ue === ue && head.drone === ue.camera && ue.wanted.length > 1) this.selectUeCamera(true);
+        if (this.ue !== ue) continue;
+        if (head.rot && !ue.rotates) { ue.rotates = true; this.selectUeCamera(); }
+        else if (!ue.rotates && head.drone === ue.camera && ue.wanted.length > 1) this.selectUeCamera(true);
       }
     });
     const retry = () => {

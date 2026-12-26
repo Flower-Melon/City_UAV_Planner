@@ -18,13 +18,12 @@ if __name__ == '__main__' and not __package__:
     __package__ = 'UAV.API'
 
 from PIL import Image
-from shapely.geometry import LineString, Point
 
 from Scene.vehicle.spawn_vehicle import request as ue_request
 from ..runtime.airsim_client import AirSimClient
 from ..runtime.airsim_state import WorldFrame
 from ..runtime.flight_control import FLIGHT_PERIOD, FlightControl, wait_for_flight_tick
-from ..utils.plan_flight_path import _buildings, _clear_path, _flight_graph, _positive
+from ..utils.plan_flight_path import _buildings, _clear_path, _flight_graph, _positive, clearance_height
 from ..utils.select_UAV import _reserve_pursuit_UAVs
 
 
@@ -41,17 +40,6 @@ CAMERA_SCRIPT = Path(__file__).resolve().parents[1] / 'runtime' / 'pursuit_camer
 DEFAULT_SPEED = 30.0
 FOLLOW_BLEND = 1 - math.exp(-FLIGHT_PERIOD / 0.15)
 logger = logging.getLogger(__name__)
-
-
-def clearance_height(start, end, minimum):
-    roof_map = _buildings()
-    path = LineString([start, end]) if start != end else Point(start)
-    area = path.buffer(4)
-    for item in roof_map.tree.query(area, predicate='intersects'):
-        top = roof_map.tops[int(item)]
-        if top is not None:
-            minimum = max(minimum, float(top) + 8)
-    return minimum
 
 
 class DemoDrone:

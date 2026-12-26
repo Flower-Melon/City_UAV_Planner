@@ -15,7 +15,7 @@ import time
 import airsim
 from PIL import Image
 
-from flight import survey_leg, sample, vector
+from flight import drop_run, pad_load, survey_leg, sample, vector
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,9 +32,12 @@ FIRE_RUNTIME = Path(__file__).resolve().parent / 'fire_entities_runtime.py'
 ENTITY_RE = re.compile(r'^ForestFireEntity_(fire_smoke|fire|smoke)_(\d+)$')
 ALL_HIDEABLE_ACTORS = [p['actor'] for p in MAP['points'] if p['actor'] != ANCHOR['actor']]
 BASE_ACTOR = 'ForestUAVBase'
+# 停机位与 UE 插件 ForestUAV 的 ForestUAVBase 一致（12-18，Config/ForestUAVBase.json）：物体原点在平台中心顶面，
+# 一排 5 位沿物体 +X 排开、间距 4 m，整排向路侧（-Y）偏 1.3 m；落在平台上的机体中心比平台顶高约 0.2 m。
 BASE_PAD_COUNT = 5
-BASE_PAD_PITCH_M = 2.70
-BASE_PAD_CLEARANCE_M = 0.62
+BASE_PAD_PITCH_M = 4.0
+BASE_PAD_ROW_OFFSET_M = -1.3
+BASE_PAD_CLEARANCE_M = 0.2
 _RUNTIME_LOCK = threading.Lock()
 _RESET_LOCK = threading.Lock()
 _STATION_LOCK = threading.Lock()
@@ -103,6 +106,7 @@ def ue_request(rpc, operation, **parameters):
         with tempfile.TemporaryDirectory(prefix='forest-fire-') as directory:
             source = Path(directory) / 'request.json'
             result = Path(directory) / 'response.json'
+            result.with_suffix('.tmp').touch()
             source.write_text(json.dumps({'operation': operation, **parameters}, allow_nan=False), encoding='utf-8')
             bootstrap = '\n'.join([
                 'import sys,os,importlib.util',
@@ -255,6 +259,17 @@ def snapshot(rpc, vehicle, save_path, ref_ground_z, settings):
     pose = rpc.simGetObjectPose(vehicle)
     cam_pos = vector(pose.position)
     _, _, yaw_rad = airsim.to_eularian_angles(pose.orientation)
+    # 12-21：同一时刻记下其他无人机的位置，规划器据此剔除画面里被当成火的友机（机身红色部件、挂弹）。
+    others = []
+    for other in settings.get('Vehicles', {}):
+        if other == vehicle:
+            continue
+        try:
+            p = vector(rpc.simGetObjectPose(other).position)
+        except Exception:
+            continue
+        if all(math.isfinite(v) for v in p):
+            others.append({'name': other, 'x': round(p[0], 3), 'y': round(p[1], 3), 'z': round(p[2], 3)})
 
     save_path.parent.mkdir(parents=True, exist_ok=True)
     with Image.open(io.BytesIO(bytes(raw))) as image:
@@ -277,6 +292,7 @@ def snapshot(rpc, vehicle, save_path, ref_ground_z, settings):
             'width': w,
             'height': h,
             'ref_ground_z': round(ref_ground_z, 3),
+            'others': others,
         },
     }
 
@@ -335,12 +351,14 @@ def station_pad_poses(rpc, refresh=False):
         return {}
     if not all(map(math.isfinite, base_pos)) or not math.isfinite(base_yaw):
         return {}
-    pad_yaw = base_yaw - math.pi / 2.0
+    # 12-21 用户定：机头朝基站背侧（+V，原来朝马路）。朝马路时 AirSim 跟随镜头在 UAV_01 机后，落进红色弹药架。
+    pad_yaw = base_yaw + math.pi / 2.0
     poses = {}
     for idx in range(BASE_PAD_COUNT):
         local_x = (idx - (BASE_PAD_COUNT - 1) * 0.5) * BASE_PAD_PITCH_M
-        wx = base_pos[0] + local_x * math.cos(base_yaw)
-        wy = base_pos[1] + local_x * math.sin(base_yaw)
+        local_y = BASE_PAD_ROW_OFFSET_M
+        wx = base_pos[0] + local_x * math.cos(base_yaw) - local_y * math.sin(base_yaw)
+        wy = base_pos[1] + local_x * math.sin(base_yaw) + local_y * math.cos(base_yaw)
         wz = base_pos[2] - BASE_PAD_CLEARANCE_M
         poses[f'UAV_{idx + 1:02d}'] = (wx, wy, wz, pad_yaw)
     with _STATION_LOCK:
@@ -431,6 +449,10 @@ def reset_fleet():
         try:
             assert_scene(rpc)
             rpc.reset()
+            try:
+                rpc.simRunConsoleCommand('forestuav.fx reset')
+            except Exception:
+                pass
             previous_positions.clear()
             pad_poses = station_pad_poses(rpc, refresh=True)
             park_on_station_pads(rpc, pad_poses)
@@ -451,6 +473,30 @@ def reset_fleet():
         return {'reset': True}
 
 
+def fx_command(rpc):
+    """第 6 步（12-20）：UE 插件 ForestUAV 的灭火动画命令（forestuav.fx …），插件未装时 UE 只会忽略。"""
+    def run(text):
+        if rpc.simRunConsoleCommand(text) is not True:
+            raise RuntimeError('UE 未接受灭火动画命令：' + text)
+    return run
+
+
+class leg_guard:
+    """与 leg 相同的互斥：同一架机同一时刻只执行一个航段/动作。"""
+    def __init__(self, args):
+        self.name = args['vehicle']; self.mission = args['mission']
+
+    def __enter__(self):
+        with mission_lock:
+            if self.mission != mission_id or stop.is_set() or self.name in active_legs:
+                raise RuntimeError('任务已取消或无人机正在执行其他航段')
+            active_legs.add(self.name)
+
+    def __exit__(self, *exc):
+        with mission_lock:
+            active_legs.discard(self.name)
+
+
 def operation(op, args):
     global mission_id
     if op == 'begin':
@@ -459,6 +505,13 @@ def operation(op, args):
                 raise RuntimeError('前一任务仍在停止')
             mission_id = args['mission']
             stop.clear()
+        payloads = args.get('payloads') or {}
+        if payloads:
+            rpc = client()
+            fx = fx_command(rpc)
+            fx('forestuav.fx reset')
+            for name, count in payloads.items():
+                fx('forestuav.fx payload %s %d' % (name, int(count)))
         return {}
     if op == 'stop':
         with mission_lock:
@@ -500,6 +553,22 @@ def operation(op, args):
         finally:
             with mission_lock:
                 active_legs.discard(name)
+    if op == 'drop':
+        with leg_guard(args):
+            assert_scene(rpc)
+            if rpc.simIsPause():
+                raise RuntimeError('仿真已暂停')
+            return drop_run(rpc, args, stop, fx_command(rpc))
+    if op == 'load':
+        with leg_guard(args):
+            assert_scene(rpc)
+            if rpc.simIsPause():
+                raise RuntimeError('仿真已暂停')
+            pad = station_pad_poses(rpc).get(args['vehicle'])
+            if not pad:
+                raise RuntimeError('找不到停机位')
+            external = uses_external_physics(simulation_settings(rpc))
+            return pad_load(rpc, args, stop, fx_command(rpc), list(pad), external)
     if op == 'state':
         if not rpc.ping():
             raise RuntimeError('AirSim 连接失败')

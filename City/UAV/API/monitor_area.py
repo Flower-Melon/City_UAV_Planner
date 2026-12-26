@@ -11,7 +11,7 @@ if not __package__:
 
 from ..runtime.airsim_client import AirSimClient
 from ..runtime.airsim_state import WorldFrame, vehicle_name
-from ..runtime.flight_control import FlightControl, vehicle_lock
+from ..runtime.flight_control import FlightControl, return_after_failure, vehicle_lock
 from ..runtime.kill_trees import CameraTreeFilter
 from ..utils.plan_flight_path import _positive
 from ..utils.plan_search_path import search_scope
@@ -76,18 +76,16 @@ def monitor_area(zone_id, drone_id=None, flight_height=DEFAULT_MONITOR_HEIGHT, *
                 "monitor_height_m": actual[2] - origin[2],
             })
             return name
-        except BaseException:
-            if flight is not None:
-                try:
-                    flight.stop()
-                except Exception:
-                    pass
+        except BaseException as error:
+            failure = return_after_failure(flight, speed, error)
             if tree_filter is not None:
                 try:
                     tree_filter.close()
                 except Exception:
                     pass
-            raise
+            if failure is error:
+                raise
+            raise failure from error
         finally:
             # 飞抵后由AirSim保持悬停；空中无人机不会进入自动选机候选队列。
             lock.release()

@@ -199,11 +199,11 @@ const taskLabels = {queued: '等待派发', running: '正在准备或前往巡�
 const monitorLabels = {running: '车辆监测中', paused: '监测暂停', failed: '车辆监测中断',
   stopped: '车辆监测已停止'};
 const actionLabels = {queued: '等待执行', dispatching: '正在准备', delivering: '正在送药', responding: '现场处理中',
-  returning: '无人机正在返航', delivered: '药品投递并返航完成', resolved: '现场处理并返航完成',
+  returning: '无人机正在返航', recovering: '执行失败，无人机正在返航', delivered: '药品投递并返航完成', resolved: '现场处理并返航完成',
   failed: '执行失败', uncertain: '结果待确认', stopped: '操作已停止'};
 const finalTask = new Set(['completed', 'failed', 'skipped']);
 const finalPursuit = new Set(['complete', 'failed', 'stopped']);
-const suspended = new Set(['preview', 'resetting', 'reset_failed', 'reset', 'cancelled']);
+const suspended = new Set(['preview', 'resetting', 'reset_failed', 'reset', 'archived', 'cancelled']);
 const violations = {speeding: '超速', wrong_way: '逆向行驶'};
 const position = value => Array.isArray(value) && value.length >= 2 && value.slice(0, 2).every(Number.isFinite)
   ? value.slice(0, 2) : null;
@@ -407,10 +407,12 @@ class MissionFeed {
       const actionStatus = action?.status === 'responding' && action.phase === 'returning' ? 'returning' : action?.status;
       const visualStatus = target?.manual_observation ? detection.visual_status : target?.visual_status ?? detection.visual_status;
       const confirmed = visualStatus === 'confirmed';
-      const reviewMode = target && record.image_url && !action ?
+      // 失败的派机可在同一张卡片上重新确认。
+      const retry = action?.status === 'failed' && !!target?.position_m;
+      const reviewMode = target && record.image_url && (!action || retry) ?
         confirmed ? 'visual' : target.unconfirmed_observation ? 'manual' : null : null;
-      const review = reviewMode ? (target.status === 'patient' ? '派机送药' : '派机处置') : null;
-      const status = actionLabels[actionStatus] || (reviewMode === 'visual' ? '待确认派机' : visualStatus === 'pending' ? '视觉核验中' :
+      const review = reviewMode ? (retry ? '重新' : '') + (target.status === 'patient' ? '派机送药' : '派机处置') : null;
+      const status = retry && review ? '执行失败，可重新派机' : actionLabels[actionStatus] || (reviewMode === 'visual' ? '待确认派机' : visualStatus === 'pending' ? '视觉核验中' :
         visualStatus === 'unconfirmed' ? '待复核' : '身份待核验');
       const title = confirmed ? (detection.status === 'patient' ? '发现医疗救助对象' : '发现持刀人员') : '人员线索';
       const zone = record.zone_id, where = this.zoneName(zone);

@@ -23,7 +23,7 @@ if not __package__:
 
 from ..runtime.airsim_client import AirSimClient
 from ..runtime.airsim_state import AirSimFleet, WorldFrame, vector
-from ..runtime.flight_control import FlightControl, vehicle_lock
+from ..runtime.flight_control import FlightControl, return_after_failure, vehicle_lock
 from ..runtime.kill_trees import CameraTreeFilter
 from ..utils.plan_flight_path import _default_graph, _flight_graph, plan_flight_path
 from ..utils.plan_search_path import assign_search_sorties, plan_search_path, prepare_search
@@ -579,12 +579,7 @@ def _search_regions(regions, drone_id, flight_height, flight_speed, max_height, 
             flight.fly_route(last_plan["return_path"])
             flight.land(base[:2], speed=min(2.0, speed))
         except BaseException as error:
-            failure = error
-            if drone_id is not None and flight is not None and flight.controlling and isinstance(error, Exception):
-                try:
-                    flight.return_home(cap, speed)
-                except Exception as return_error:
-                    failure = RuntimeError(f"{error}；{name}返航未确认：{return_error}")
+            failure = return_after_failure(flight, speed, error)
         finally:
             try:
                 if flight is not None:
