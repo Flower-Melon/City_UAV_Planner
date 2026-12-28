@@ -4,10 +4,10 @@
 
 ## 启动
 
-在项目根目录运行以下命令，然后打开终端显示的网页地址。
+在 `City/` 目录下运行以下命令，然后打开终端显示的网页地址。
 
 ```powershell
-node Web/serve.cjs
+node server/index.cjs
 ```
 
 ## 目录与文件
@@ -16,7 +16,6 @@ node Web/serve.cjs
 Web/
 ├─ README.md                快速入门与文件索引
 ├─ index.html               操作台页面
-├─ serve.cjs                网页启动入口
 ├─ js/                      页面功能
 │  ├─ workspace.js          工作台导航与工具面板切换
 │  ├─ map.js                城区地图、区域选择与图层
@@ -28,24 +27,26 @@ Web/
 ├─ css/                     页面样式
 │  ├─ styles.css            工作台通用样式
 │  ├─ mission.css           巡查助手和通报样式
-│  └─ dock.css              底部工具面板样式
-├─ server/                  网页服务
-│  ├─ airsim.cjs            提供机队状态和实时画面
-│  ├─ llm.cjs               处理任务规划、执行和结果查询
-│  ├─ briefing.cjs          保存并提供巡查通报与历史记录
-│  ├─ abnormal.cjs          提供仿真场景与街区目标操作
-│  └─ python.cjs            为网页服务调用 Python 工具
-├─ utils/                   仿真连接与图像处理工具
-│  ├─ python_bridge.py      网页可调用的 Python 功能入口
-│  ├─ airsim_bridge.py      读取 AirSim 无人机状态和画面
-│  ├─ unreal_bridge.py      提供 Unreal 场景目标视角
-│  ├─ people_state.py       查询仿真人物的位置与状态
-│  ├─ vision_pipeline.py    识别并标注巡查照片中的目标
-│  └─ traffic_pipeline.py   车辆观测、测速与抓拍
+│  └─ rail.css              右侧机队、场景与地图对象面板样式
 └─ assets/                  页面素材
    └─ city-map.png          城区地图底图
+
+server/
+├─ index.cjs               网页启动入口
+├─ airsim.cjs            提供机队状态和实时画面
+├─ llm.cjs               处理任务规划、执行和结果查询
+├─ briefing.cjs          保存并提供巡查通报与历史记录
+├─ abnormal.cjs          提供仿真场景与街区目标操作
+├─ python.cjs            为网页服务调用 Python 工具
+└─ utils/                   仿真连接与图像处理工具
+   ├─ python_bridge.py      网页可调用的 Python 功能入口
+   ├─ airsim_bridge.py      读取 AirSim 无人机状态和画面
+   ├─ unreal_bridge.py      提供 Unreal 场景目标视角
+   ├─ people_state.py       查询仿真人物的位置与状态
+   ├─ vision_pipeline.py    识别并标注巡查照片中的目标
+   └─ traffic_pipeline.py   车辆观测、测速与抓拍
 ```
 
 ## 输出结果
 
-巡查按顺序编号，例如 `000001`、`000002`。每次巡查保存在项目根目录的同名输出文件夹中，例如 `output/000001/`。打开 `mission.json` 查看任务概况，在 `briefings/` 查阅通报，在 `regions/` 按区域查找巡查照片。
+巡查按顺序编号，例如 `000001`、`000002`。巡查记录按编号保存在 `City/output/` 下，例如 `City/output/000001/`。打开 `mission.json` 查看任务概况，在 `briefings/` 查阅通报，在 `regions/` 按区域查找巡查照片。

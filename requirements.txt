@@ -1,0 +1,19 @@
+# Simulation and geometry
+airsim==1.8.1
+msgpack>=1,<2
+numpy
+shapely>=2,<3
+
+# Vision
+opencv-python
+Pillow>=10,<13
+ultralytics==8.4.53
+
+# Language models and configuration
+httpx>=0.27,<1
+langchain-core
+langchain-openai
+langgraph
+openai>=2.8.1,<3
+pydantic>=2.11,<3
+python-dotenv>=1.1,<2

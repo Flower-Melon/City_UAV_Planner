@@ -22,7 +22,7 @@ _models: dict[Path, object] = {}
 def _resolve_weights_path() -> Path:
     custom = str(os.environ.get("FOREST_YOLO_WEIGHTS") or "").strip()
     if not custom:
-        env_file = FOREST_ROOT / ".env"
+        env_file = FOREST_ROOT.parent / ".env"
         if env_file.is_file():
             try:
                 from dotenv import dotenv_values

@@ -35,7 +35,7 @@ function readEnvFile(filePath, {ignoreMissing = true, errorMessage = '无法读�
 }
 
 function loadEnv(root = ROOT, env = process.env) {
-  const fileValues = readEnvFile(path.join(root || ROOT, '.env'));
+  const fileValues = readEnvFile(path.join(root || ROOT, '..', '.env'));
   const merged = {...fileValues, ...env};
   const get = key => String(merged[key] ?? '').trim();
   return {fileValues, merged, get};

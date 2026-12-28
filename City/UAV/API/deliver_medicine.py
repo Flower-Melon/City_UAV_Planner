@@ -14,7 +14,7 @@ if not __package__:
     __package__ = "UAV.API"
 
 from .fly_to_point import _world_position
-from Web.utils.people_state import get_person_state
+from server.utils.people_state import get_person_state
 from ..runtime.airsim_client import AirSimClient
 from ..runtime.airsim_state import WorldFrame, editor_log, vehicle_name
 from ..runtime.flight_control import FlightControl, return_after_failure, vehicle_lock

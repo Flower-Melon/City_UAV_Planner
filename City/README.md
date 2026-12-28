@@ -2,12 +2,12 @@
 
 本项目基于 AirSim 城市场景，提供无人机任务规划。
 
+本文中的项目根目录指 `City/`，仓库根目录指其上一级目录。
+
 ## 文件结构
 
 ```text
-├─ .gitignore
 ├─ README.md
-├─ requirements.txt
 ├─ Map/
 │  ├─ roads/                  车道、巡查道路与分层飞行路网
 │  ├─ objects/                建筑、任务点与探头布设
@@ -24,20 +24,28 @@
 │  └─ probe/                  交通探头过车记录查询
 ├─ LLM/
 │  ├─ __init__.py             Python 包入口
-│  ├─ .env                    本地模型配置
 │  ├─ planner.py              自然语言任务规划
 │  ├─ vision.py               图片分析
+│  ├─ briefing.py             实时巡查通报
 │  ├─ prompts/                规划与视觉提示词
 │  └─ utils/                  模型连接与地图查询
+├─ Model/                    目标检测模型与权重
+│  ├─ yolov26/                行人检测
+│  └─ yolov8/                 高空车辆检测
+├─ server/                    网页后端
+│  ├─ index.cjs               网页服务入口
+│  ├─ airsim.cjs              机队状态与实时画面
+│  ├─ llm.cjs                 任务规划与执行
+│  ├─ briefing.cjs            巡查通报与历史记录
+│  ├─ abnormal.cjs            异常场景操作
+│  ├─ python.cjs              Python 进程管理
+│  └─ utils/                  Python 与仿真桥接工具
 ├─ Web/
 │  ├─ index.html              网页入口
-│  ├─ serve.cjs               网页服务入口
 │  ├─ js/                     浏览器脚本
 │  ├─ css/                    页面样式
-│  ├─ server/                 网页后端
-│  ├─ utils/                  Python 与仿真桥接工具
 │  └─ assets/                 地图底图等静态素材
-└─ output/                    输出文件夹
+└─ output/                    巡查记录与照片，运行时自动生成
 ```
 
 ## 0 项目统一管理注意事项
@@ -50,19 +58,21 @@
 
 ## 1 可视化`Web`
 
-网页服务需要 Node.js。执行无人机任务前，先启动 AirSim 仿真，并在 `LLM/.env` 中填写模型配置。
+网页服务需要 Node.js。首次配置时，若仓库根目录没有 `.env`，将 [配置模板](../.env.example) 复制为同目录下的 `.env`，填写模型配置。执行无人机任务前，先启动 AirSim 仿真。
 
-在项目根目录安装统一的 Python 依赖，首次配置可运行：
-
-```powershell
-python -m pip install -r requirements.txt
-```
-
-在项目根目录运行：
+在 `City/` 目录中使用仓库根目录的统一依赖清单安装 Python 依赖：
 
 ```powershell
-node Web/serve.cjs
+python -m pip install -r ../requirements.txt
 ```
+
+单独启动城市网页，在 `City/` 下运行：
+
+```powershell
+node server/index.cjs
+```
+
+同时启动城市和森林网页，在仓库根目录运行 `node start.cjs`。两个场景共用 [Shared](../Shared/README.md) 下的样式和脚本。
 
 具体文件分工见[Web/README.md](Web/README.md)。
 
@@ -72,7 +82,7 @@ node Web/serve.cjs
 
 ## 3 地图数据`Map`
 
-地图数据按以下路径保存：
+以下路径相对于 `Map/`：
 
 ```text
 roads/road_network.json        原始车道级道路拓扑及通行规则
@@ -95,7 +105,7 @@ python Map/zones/generate_catalog.py
 
 ## 4 大模型`LLM`
 
-`planner.py` 将自然语言任务转换为区域搜索指令，`vision.py` 分析本地巡查图片。`utils/` 提供模型连接和地图查询，`prompts/` 保存提示词，模型配置位于 `LLM/.env`。
+`planner.py` 将自然语言任务转换为区域搜索指令，`vision.py` 分析本地巡查图片，`briefing.py` 根据执行日志生成实时巡查通报。`utils/` 提供模型连接和地图查询，`prompts/` 保存提示词，模型配置位于 `../.env`。
 
 具体细节参见[LLM/README.md](LLM/README.md)。
 
@@ -104,3 +114,9 @@ python Map/zones/generate_catalog.py
 提供异常行为的生成和操控，以及交通探头信息获取接口。
 
 具体情况见[Scene/README.md](Scene/README.md)。
+
+## 6 目标检测`Model`
+
+`yolov26/` 用于行人检测，`yolov8/` 用于高空车辆检测。各目录下的 `predict.py` 提供检测接口，`weights.pt` 为模型权重。
+
+接口参数与调用示例见[Model/README.md](Model/README.md)。

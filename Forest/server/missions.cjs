@@ -17,8 +17,8 @@ const {
 } = require('./route-planner.cjs');
 const { initMissionFleet } = require('./fleet-profiles.cjs');
 const { observe, evaluate } = require('./incidents.cjs');
-const { configure: configureLlm } = require('./llm/client.cjs');
-const llm = require('./llm/planner.cjs');
+const { configure: configureLlm } = require('../llm/client.cjs');
+const llm = require('../llm/planner.cjs');
 const Observer = require('./observer.cjs');
 const Coverage = require('./coverage.cjs');
 const {

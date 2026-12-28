@@ -56,7 +56,7 @@ def set_backend(backend):
         raise ValueError("启动环境中的 LLM_BACKEND 正在覆盖配置，请先移除该环境变量再切换。")
     settings = read_settings()
     if backend == "openai" and not settings.get("OPENAI_API_KEY", "").strip():
-        raise ValueError("请先在 LLM/.env 填写 OPENAI_API_KEY，再切换云端模型。")
+        raise ValueError("请先在仓库根目录的 .env 填写 OPENAI_API_KEY，再切换云端模型。")
     prefix = "OLLAMA" if backend == "ollama" else "OPENAI"
     if f"{prefix}_MODEL" in settings and not settings[f"{prefix}_MODEL"].strip():
         raise ValueError(f"{prefix}_MODEL 不能为空")
@@ -148,7 +148,7 @@ class PythonBridge:
             return self.briefing.summarize(request["current"], request["events"], request["trigger_ids"],
                                            request.get("previous_update"))
         if operation == "ground_traffic_start":
-            from Web.utils.traffic_pipeline import GroundTraffic
+            from server.utils.traffic_pipeline import GroundTraffic
 
             self.ground_traffic = GroundTraffic(request["zone_ids"], request["speed_limit_kmh"])
             return {'started': True}
@@ -157,7 +157,7 @@ class PythonBridge:
                 raise RuntimeError("路口监测尚未启动")
             return self.ground_traffic.step()
         if operation == "traffic_start":
-            from Web.utils.traffic_pipeline import start_session
+            from server.utils.traffic_pipeline import start_session
 
             if self.traffic is not None:
                 raise RuntimeError("该通道已有车辆测速会话")
@@ -173,12 +173,12 @@ class PythonBridge:
         if operation == "traffic_step":
             if self.traffic is None:
                 raise RuntimeError("车辆测速会话尚未启动")
-            from Web.utils.traffic_pipeline import step_session
+            from server.utils.traffic_pipeline import step_session
             return step_session(self.traffic)
         if operation == "traffic_stop":
             if self.traffic is not None:
                 session, self.traffic = self.traffic, None
-                from Web.utils.traffic_pipeline import close_session
+                from server.utils.traffic_pipeline import close_session
                 close_session(session)
             return {'stopped': True}
         if operation == "track_vehicle":
@@ -250,7 +250,7 @@ class PythonBridge:
             return {"reset": True}
         if operation == "respond_armed_person":
             from UAV.API.respond_armed_person import respond_armed_person
-            from Web.utils.people_state import get_person_state
+            from server.utils.people_state import get_person_state
             if "drone_id" in request:
                 raise ValueError("网页处置不接受drone_id，必须自动选择空闲机")
             flight = request.get("flight")
@@ -393,7 +393,7 @@ class PythonBridge:
                         on_event=publish)
             return result
         if operation == "person_identity":
-            from Web.utils.people_state import get_person_state
+            from server.utils.people_state import get_person_state
 
             person_id = request.get("person_id")
             if not isinstance(person_id, str) or not re.fullmatch(r"(patient|armed_person)_[0-9]+", person_id):
@@ -402,7 +402,7 @@ class PythonBridge:
             return {"person_id": person["person_id"], "zone_id": person["zone_id"],
                     "kind": person["kind"], "target_position": person["position_m"]}
         if operation == "vision_warmup":
-            from Web.utils.vision_pipeline import SearchVisionPipeline
+            from server.utils.vision_pipeline import SearchVisionPipeline
             if self.vision is None:
                 self.vision = SearchVisionPipeline()
             self.vision.warmup()
@@ -419,13 +419,13 @@ class PythonBridge:
                     or path.suffix.lower() not in (".jpg", ".jpeg", ".png")):
                 raise ValueError("仅允许分析任务区域search/capture目录内的巡查图片")
             if operation in ("locate_patient", "locate_target"):
-                from Web.utils.vision_pipeline import locate_target
+                from server.utils.vision_pipeline import locate_target
                 return {"target_position": locate_target(path, request.get("bbox"))}
             if operation == "vision_description":
-                from Web.utils.vision_pipeline import describe_simulation_target
+                from server.utils.vision_pipeline import describe_simulation_target
 
                 return describe_simulation_target(path, request.get("detection_index"), self._get_vision_reviewer)
-            from Web.utils.vision_pipeline import SearchVisionPipeline
+            from server.utils.vision_pipeline import SearchVisionPipeline
             if self.vision is None:
                 self.vision = SearchVisionPipeline()
             frame = request.get("frame")
@@ -550,7 +550,7 @@ class PythonBridge:
             self.briefing.client.close()
             self.briefing = None
         if self.traffic is not None:
-            from Web.utils.traffic_pipeline import close_session
+            from server.utils.traffic_pipeline import close_session
             close_session(self.traffic)
             self.traffic = None
         if self.vision is not None:

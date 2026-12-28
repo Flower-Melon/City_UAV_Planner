@@ -11,8 +11,8 @@ const { ORDERED_IDS, FLEET_PROFILES } = require('./fleet-profiles.cjs');
 const SceneCamera = require('./scene-camera.cjs');
 const Fires = require('./fires.cjs');
 const { resolveReconImage } = require('./mission-store.cjs');
-const { configure } = require('./llm/client.cjs');
-const llm = require('./llm/planner.cjs');
+const { configure } = require('../llm/client.cjs');
+const llm = require('../llm/planner.cjs');
 const root = PATHS.root;
 const { get: envGet } = loadEnv(root);
 const sim = new AirSim(root, ({event}) => {
@@ -35,9 +35,9 @@ function resolveStaticFile(pathname) {
   if (/^\/(?:js\/[a-z-]+\.js|css\/[a-z-]+\.css|assets\/forest-map\.webp)$/.test(pathname)) {
     return path.join(PATHS.webDir, pathname.slice(1));
   }
-  // 城市、森林共用的样式和脚本（12-19）：/shared/css|js/xxx → 仓库根 Shared/web/
+  // 城市、森林共用的样式和脚本（12-19）：/shared/css|js/xxx → 仓库根 Shared/
   if (/^\/shared\/(?:js\/[a-z-]+\.js|css\/[a-z-]+\.css)$/.test(pathname)) {
-    return path.join(PATHS.webDir, '..', '..', 'Shared', 'web', pathname.slice('/shared/'.length));
+    return path.join(PATHS.webDir, '..', '..', 'Shared', pathname.slice('/shared/'.length));
   }
   if (pathname === '/data/map/forest-roads.json') {
     return path.join(PATHS.mapDir, path.basename(pathname));
@@ -283,10 +283,6 @@ async function handle(req, res) {
       .pipe(res);
 }
 
-const portRaw = envGet('FOREST_PORT');
-const port = Number(portRaw === '' ? 8775 : portRaw);
-if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error('FOREST_PORT: invalid port');
-
 const server = http.createServer((req, res) =>
   handle(req, res).catch((error) => {
     if (!res.headersSent && !res.destroyed) json(res, error.statusCode || 400, { error: error.message });
@@ -302,11 +298,6 @@ function shutdown() {
   sim.close();
   server.close();
 }
-server.on('error', (error) => {
-  console.error(error.code === 'EADDRINUSE' ? `端口 ${port} 已被占用。` : error.message);
-  process.exitCode = 1;
-  shutdown();
-});
 function openBrowser(url) {
   const [cmd, args] =
     process.platform === 'win32'
@@ -318,15 +309,32 @@ function openBrowser(url) {
   child.on('error', () => {});
   child.unref();
 }
-server.listen(port, '127.0.0.1', () => {
-  if (shuttingDown) {
-    server.close();
-    return;
-  }
+async function start(port = 8775) {
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error('FOREST_PORT: invalid port');
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+  if (shuttingDown) return;
   const address = `http://127.0.0.1:${server.address().port}`;
   const url = `${address}/index.html`;
-  console.log(`森林无人机巡查平台：${url}`);
-  if (envGet('FOREST_NO_OPEN') !== '1') openBrowser(url);
   if (envGet('FOREST_OFFLINE') !== '1') void sim.update();
-});
-for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, shutdown);
+  return url;
+}
+if (require.main === module) {
+  const port = Number(envGet('FOREST_PORT') || 8775);
+  start(port).then(url => {
+    if (!url) return;
+    console.log(`森林无人机巡查平台：${url}`);
+    if (envGet('FOREST_NO_OPEN') !== '1') openBrowser(url);
+  }).catch(error => {
+    console.error(error.code === 'EADDRINUSE' ? `端口 ${port} 已被占用。` : error.message);
+    process.exitCode = 1;
+    shutdown();
+  });
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, shutdown);
+}
+module.exports = { start, shutdown, openBrowser };

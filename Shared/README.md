@@ -1,6 +1,6 @@
 # 城市 / 森林共用网页文件
 
-2026-12-19 从城市网页抽出，两边页面都按 `/shared/...` 引用：城市服务（`City/Web/serve.cjs`，8765）和森林服务（`Forest/server/index.cjs`，8775）都把 `/shared/` 映射到本目录。
+2026-12-19 从城市网页抽出，两边页面都按 `/shared/...` 引用：城市服务（`City/server/index.cjs`，8765）和森林服务（`Forest/server/index.cjs`，8775）都把 `/shared/` 映射到本目录。
 
 | 文件 | 内容 | 用到的页面 |
 |---|---|---|

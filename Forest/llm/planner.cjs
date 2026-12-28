@@ -1,8 +1,8 @@
 'use strict';
 
 const { configure } = require('./client.cjs');
-const { geo, free } = require('../route-planner.cjs');
-const { buildInitialFleet, getProfile } = require('../fleet-profiles.cjs');
+const { geo, free } = require('../server/route-planner.cjs');
+const { buildInitialFleet, getProfile } = require('../server/fleet-profiles.cjs');
 
 const INITIAL_SYSTEM = `你是森林巡查多无人机任务分配器。你只负责根据已锁定的任务子区特征与异构机队能力，给出具体、合理、无遗漏的初始任务分配方案。
 禁止修改任务范围，禁止输出代码块，仅输出一个合法 JSON 对象。

@@ -1,75 +1,107 @@
 # 森林无人机巡查平台
 
-基于 UE4 Overview、AirSim、YOLO 和 OpenAI 兼容对话接口的森林巡查仿真工作台。场景编辑、任务指挥、实验回放共享一张地图。工作台使用 AirSim 全局 NED 米制坐标，X 向北、Y 向东、Z 向下。
+本项目基于 AirSim 森林场景，提供火情侦察、多机协同灭火与实验回放。
 
-## 本机启动
+本文中的项目根目录指 `Forest/`，仓库根目录指其上一级目录。
 
-1. 双击桌面的 **AirSim - 森林**，等 `Overview` 关卡加载后点击 Play。[快捷方式设置](../README.md#启动仿真)会为 UE4 指定森林配置。该配置应包含 `UAV_01`–`UAV_05`、机载 `recon` 或 `0` 下视相机、外置相机 `forest_inspector` 及 `ApiServerPort: 41452`。
-2. 在项目根目录启动网页服务：
+## 文件结构
+
+```text
+├─ README.md
+├─ map/                       森林地图、地形高程与林道
+├─ uav/
+│  ├─ bridge.py                AirSim 通信与相机控制
+│  ├─ flight.py                仿真飞行控制
+│  ├─ fire_entities_runtime.py 明火与烟雾生成
+│  ├─ observe.py               航拍图像检测
+│  ├─ fire_evidence.py         火情识别与复核
+│  ├─ rectangular_zoning.py    火情区域划分
+│  └─ scene_partition.py       场景分区
+├─ llm/
+│  ├─ client.cjs               模型连接与配置
+│  └─ planner.cjs              任务分配与巡查通报
+├─ models/
+│  └─ yolov8.pt                火情检测模型权重
+├─ server/
+│  ├─ index.cjs                网页服务入口
+│  ├─ config.cjs               路径与环境配置
+│  ├─ airsim.cjs               仿真连接与机队状态
+│  ├─ fleet-profiles.cjs       机型与载荷配置
+│  ├─ forest-video.cjs         机载画面传输
+│  ├─ scene-camera.cjs         场景俯瞰相机
+│  ├─ camera-projection.cjs    图像坐标与地面位置换算
+│  ├─ dem.cjs                  地形高程查询
+│  ├─ coverage.cjs             巡查覆盖率估算
+│  ├─ fires.cjs                场景火点管理
+│  ├─ missions.cjs             任务调度与执行
+│  ├─ route-planner.cjs        巡查航线规划
+│  ├─ observer.cjs             调用图像检测进程
+│  ├─ incidents.cjs            火情事件管理
+│  └─ mission-store.cjs        任务记录与回放数据
+├─ web/
+│  ├─ index.html               网页入口
+│  ├─ js/                      浏览器脚本
+│  ├─ css/                     页面样式
+│  └─ assets/                  森林地图底图
+└─ output/                     任务记录与航拍图像，运行时自动生成
+```
+
+## 0 项目统一管理注意事项
+
+与城市项目共用[项目管理规范](../City/README.md#0-项目统一管理注意事项)。
+
+## 1 可视化`web`
+
+网页服务建议使用 Node.js 22.12 及以上版本。首次配置时，若仓库根目录没有 `.env`，将[配置模板](../.env.example)复制为同目录下的 `.env`，填写模型配置。
+
+在 `Forest/` 目录下使用 Python 3.10 及以上版本安装依赖：
+
+```powershell
+python -m pip install -r ../requirements.txt
+```
+
+单独启动森林网页，在 `Forest/` 下运行：
 
 ```powershell
 node server/index.cjs
 ```
 
-访问 <http://127.0.0.1:8775/index.html>。默认启动时打开浏览器。设置环境变量 `FOREST_NO_OPEN=1` 可以关闭自动打开，`FOREST_OFFLINE=1` 可以禁用 AirSim 连接。离线可编辑草稿、导出场景记录和预览巡查，连接后须重新规划。建议使用 Node.js 22.12+。
+默认打开[森林工作台](http://127.0.0.1:8775/index.html)。同时启动城市和森林网页，在仓库根目录运行 `node start.cjs`。两个场景共用 [Shared](../Shared/README.md) 下的样式和脚本。
 
-## 一次完整实验
+## 2 无人机控制`uav`
 
-1. 在「场景编辑」选明火、烟雾或组合标记，连续点击地图。拖动标记移位，右键改类型或删除，也可以框选、擦除、撤销或重做。Shift 拖动平移，滚轮缩放。「读取 UE4」会从当前仿真加载动态火点。火点与烟雾只能在地图上逐点手动添加。模型没有创建场景的接口。
-2. 选取全图、林道两侧、矩形、圆形或任意简单多边形。多边形单击首点闭合，右键撤回顶点，Esc 取消。半径和走廊距离单位为米。切换范围不删除标记。可在本机收藏一个范围，场景可导出 JSON 供记录。
-3. 点击「应用场景」。服务端检查版本并按差异同步，移位或更改类型会移除原特效并重新生成。同步并非原子操作，部分失败后保留草稿并提示重试。手工部署每类上限为 60。如需保留既有实验，请先读取并导出。任务运行期间锁定场景编辑。
-4. 进入「任务指挥」，可使用空场景。建议首次在基站附近画一个小圆，检查侦察、监控与回放。手动选择侦察机并预览，或者输入“巡查全图，优先检查林道两侧各 100 米和北部山区，确认明火后组织仿真处置并复查”。模型只能看到任务文本、范围、机队、前次方案摘要和后续观测。预览可单独显示已同步标记用于人工核对，执行时自动关闭。
-5. 核对范围、航拍点数、侦察与支援分工后点击「执行任务」。执行请求只接收服务端生成的预览 ID。巡查范围限定拍摄中心与纳入任务的事件，转场和返航可能穿越范围外。全图默认 504 个拍摄点，大范围实验耗时较长，每次航拍还会占用本地磁盘。
-6. 运行中可以圈选新的范围并点击「优先补查选区」，也可以向指挥模型输入“补查 INC-001 周围 300 米”“暂停搜索”“召回 UAV_05”。暂停会等待当前航段和观测完成，停止会取消未完成工作并悬停。正常返航到各自基站上空悬停。
-7. 在「实验回放」查看事件、航拍证据、已执行采样点、估算覆盖、漏检和定位误差。时间轴按事件推进，路线连接已执行航点。每次任务独立保存在 `output/<编号>/`（如 `output/000001/`），内含 `mission.json`、`recon/` 标注影像与 `briefings/` 态势研判文档；历史旧版零散记录不再混用。
+启动森林仿真，待 UE4 加载 `Overview` 关卡后点击 Play。森林默认使用 RPC 端口 `41452`，机载下视相机为 `recon` 或 `0`，外置俯瞰相机为 `forest_inspector`。
 
-## 决策和观测边界
+| 无人机 | 分工 |
+|---|---|
+| `UAV_01`～`UAV_03` | 灭火支援，每架携带 2 枚灭火弹，用完后自动返回基站补给 |
+| `UAV_04`、`UAV_05` | 高空侦察、疑似火情复查与灭火后复核 |
 
-- `web/js/spatial.js` 由浏览器与 Node 共用。对多边形求扫描线交点，对林道各段的缓冲范围求并集。凹多边形每行可以得到多段。DEM 提供地形采样，并支持模型指定优先巡查高地或低地。底图旧区域编号不参与业务。
-- `server/missions.cjs` 管理各机队列、状态和版本。手动方案使用规则调度，模型方案在新事件或状态变化时调用指挥模型。如果事件阶段模型不可用，回退到预览已授权的规则。模型不可直接发送飞行控制代码。侦察优先 04、05 号机，支援从其余空闲的 01–03 号机中选择。
-- `server/observer.cjs` 复用同一 YOLO 进程。航段末帧写入后直接用下视相机拍摄，并结合位姿及 DEM 估算位置。有高亮候选时额外使用 320 像素输入复核，只有与高亮区域匹配的明火检测才参与融合。默认相机水平视场角 90°，覆盖估算使用 20 米网格并去重，未建模遮挡与相机倾斜。采样点进度与地表覆盖率分开显示，检测失败会中止任务。
-- 同类目标在 30 米内关联，同一帧不能重复确认同一个事件。至少两次观测且有有效强证据后确认。处置仅模拟移除附近的 UE4 火焰特效，随后要求两次有效的无目标复查，并检查附近烟雾。未解决事件保留为「待人工复核」。任务结束时使用初始明火真值、35 米内一对一匹配进行评估。任务完成表示计划执行完毕，仍有漏检的可能。
-- 飞行仅用于本地仿真。服务端根据沿途 DEM 和机号计算转场与拍摄高度。桥接端按经过时间逐帧调用 `simSetVehiclePose`，目标更新频率 60 Hz，机头固定朝北。每架飞机可在「飞行设置」调整速度，范围 3–90 m/s，默认 45 m/s。
-- 直接写位姿不做缓动、到位检查或拍摄前等待。渲染卡顿时会跳过中间帧，影像可能有位置偏差。仍会响应停止、仿真暂停、控制权丢失与新增碰撞。默认 SimpleFlight 使用零速度指令解除旧悬停点约束，写完后请求悬停。外部物理引擎仅写入位姿。
-- 执行 `node --test tests/mission.test.cjs` 和 `python -m unittest discover -s tests` 运行无需外部服务的回归测试。
+## 3 地图数据`map`
 
-## 跨电脑移植指南（目标电脑已有 UE4 森林环境）
-
-只要目标 Windows 电脑已经装好 UE4.27 + AirSim 插件及森林场景工程（`/Game/Procedural_Ecosystem/Maps/Overview`），且已安装 Node.js 22.12+ 和 Python 3.10+：
-
-1. **整包复制仓库**
-   - 直接拷贝整个项目文件夹到新电脑（建议发给他人前先删掉本目录的 `.env` 和 `output/`）。
-2. **配置 Python 运行环境**
-   - 在 Python 3.10+ 环境中安装合并后的全部依赖：
-     ```powershell
-     pip install -r requirements.txt
-     ```
-   - 若使用虚拟环境，放在项目目录下 `.venv/` 会被自动识别；也可以用 conda（如 `pipeline`、`airsim_env`、`llmapi`、`airsim`、`llm`、`yolo`，自动读取 `~/.condarc` 中的 `envs_dirs`），或在 `.env` 中显式填写 `FOREST_PYTHON`。
-3. **填写 `.env` 配置**
-   - 在项目根目录新建 `.env`（已被 `.gitignore` 忽略），填入以下最小配置：
-     ```env
-     OPENAI_API_KEY=...
-     OPENAI_MODEL=qwen3.8-flash
-     OPENAI_BASE_URL='https://maas.qianwenaiapi.com/compatible-mode/v1'
-     ```
-   - 按需可选覆盖 `FOREST_PYTHON` 或端口配置（若 AirSim 使用非 `41452` 端口，需同步修改 `FOREST_RPC_PORT`）。
-4. **启动 UE4 仿真与本地网页服务**
-   - 确认工程已启用 `PythonScriptPlugin`。用 **AirSim - 森林** 快捷方式启动，或在启动 UE4 时传入 `-settings="森林配置文件的绝对路径"`，打开 `Overview` 关卡并点击 Play。桥接程序通过 AirSim 读取当前仿真实际加载的配置。
-   - 在项目根目录启动网页服务（会自动拉起默认浏览器访问 <http://127.0.0.1:8775/index.html>）：
-     ```powershell
-     node server/index.cjs
-     ```
-     
-## 项目结构
+以下路径相对于 `map/`：
 
 ```text
-Forest_UAV_Planner/
-├── requirements.txt              # Python 运行环境依赖（AirSim + 规划 + YOLO）
-├── map/                          # 地形标定、15m DEM 高程网格与林道中心线
-├── models/
-│   └── yolov8.pt                 # 内置火点/烟雾检测模型权重
-├── server/                       # Node.js 后端服务、统一配置中心 (config.cjs) 与 LLM 适配层
-├── web/                          # 前端工作台静态页面、样式、脚本与森林正射底图
-├── uav/                          # AirSim 桥接、多机逐帧位姿更新、UE4 火点运行时与 YOLO 航拍推理
-└── output/                       # 运行日志、侦察截图与任务历史（不纳入源码）
+forest.json          森林场景与地图边界
+forest-roads.json    林道路网
+forest-dem.json      高程数据的范围与采样参数
+forest-dem.bin       地形高程数据
 ```
+
+地图采用 AirSim 全局 NED 坐标系，X 向北、Y 向东、Z 向下，单位为米。网页底图位于 `web/assets/forest-map.webp`。
+
+## 4 大模型`llm`
+
+`client.cjs` 从仓库根目录的 `.env` 读取 `OPENAI_API_KEY`、`OPENAI_BASE_URL` 和 `OPENAI_MODEL`。`planner.cjs` 负责初始任务分配、分区调度、动态调整与巡查通报。
+
+## 5 仿真场景与任务执行
+
+1. 在「场景编辑」中划定巡查范围，按需添加明火、烟雾或组合标记。确认后点击「应用场景」，同步到 UE4 并锁定场景。
+2. 在「任务指挥」中核对任务范围与可用机队，点击「启动高空侦察与协同灭火」。
+3. 在「实验回放」中选择历史任务，查看航拍图像、火情事件与处置过程。
+
+每次任务按编号保存在 `output/` 下。例如 `output/000001/` 中的 `mission.json` 保存任务记录，`recon/` 保存航拍图像，`briefings/` 保存巡查通报。
+
+## 6 目标检测`models`
+
+`uav/observe.py` 加载 `models/yolov8.pt` 检测航拍图像中的火情，`uav/fire_evidence.py` 对候选区域进行复核。使用其他权重时，在仓库根目录的 `.env` 中设置 `FOREST_YOLO_WEIGHTS`。

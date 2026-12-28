@@ -27,7 +27,7 @@ class PythonRuntime {
     const modelChannel = channel === 'planning' || channel === 'briefing' || channel.startsWith('vision:');
     if (modelChannel) {
       try {
-        const stat = fs.statSync(path.join(this.root, 'LLM', '.env'));
+        const stat = fs.statSync(path.join(this.root, '..', '.env'));
         fingerprint = `${stat.mtimeMs}:${stat.size}`;
       } catch { /* 模型也可以直接读取环境变量。 */ }
     }
@@ -39,7 +39,7 @@ class PythonRuntime {
     }
     if (worker) return worker;
     const child = this.spawnProcess(this.pythonExecutable, ['-B', '-u', '-X', 'utf8',
-      path.join(this.root, 'Web', 'utils', 'python_bridge.py')], {
+      path.join(this.root, 'server', 'utils', 'python_bridge.py')], {
       cwd: this.root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
       env: {...process.env, PYTHONIOENCODING: 'utf-8'}
     });

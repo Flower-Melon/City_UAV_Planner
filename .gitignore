@@ -16,6 +16,9 @@ venv/
 
 # 巡查照片与运行记录
 /output/
+/City/output/
+/Forest/output/
+/Forest/**/.venv-*/
 
 # JavaScript 依赖
 node_modules/

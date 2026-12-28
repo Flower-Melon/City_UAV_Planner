@@ -1,6 +1,6 @@
 # LLM 功能说明
 
-`planner.py` 通过 `Planner` 生成区域搜索计划，`vision.py` 通过 `VisionAnalyzer` 判断图片中的异常意图，`briefing.py` 通过 `MissionBriefing` 根据执行日志生成实时战报。`utils/` 提供模型连接和地图查询，`prompts/` 保存判断规则。网页流程编排和图片标注由 `Web/` 负责。
+`planner.py` 通过 `Planner` 生成区域搜索计划，`vision.py` 通过 `VisionAnalyzer` 判断图片中的异常意图，`briefing.py` 通过 `MissionBriefing` 根据执行日志生成实时战报。`utils/` 提供模型连接和地图查询，`prompts/` 保存判断规则。网页流程编排和图片标注由 `server/` 负责。
 
 ## 1 主要接口
 
@@ -210,7 +210,7 @@ client, model = create_client(timeout=60.0, max_retries=1)
 
 ## 3 配置文件
 
-配置读取 `LLM/.env`，已有环境变量优先。
+配置读取仓库根目录的 `.env`，已有环境变量优先。配置项见[配置模板](../../.env.example)。
 
 | 配置项 | 含义 |
 |---|---|

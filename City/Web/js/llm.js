@@ -282,7 +282,7 @@
           {instruction, conversation, flight: window.getMissionFlightSettings()}), signal: controller.signal
       });
       if (!response.headers.get('Content-Type')?.includes('application/json')) {
-        throw new Error('网页服务未返回有效数据，请重启 node Web/serve.cjs 后刷新页面。');
+        throw new Error('网页服务未返回有效数据，请重启 node server/index.cjs 后刷新页面。');
       }
       const result = await response.json();
       if (current !== generation) return;
@@ -403,7 +403,7 @@
       if (current !== generation) return;
       if (error.statusCode === 404) {
         resetting = false; resetFailed = true;
-        setStatus('error', '当前后台仍是旧版本，没有复位接口。请停止旧网页服务，重新运行 node Web/serve.cjs 后刷新页面。');
+        setStatus('error', '当前后台仍是旧版本，没有复位接口。请停止旧网页服务，重新运行 node server/index.cjs 后刷新页面。');
         return;
       }
       setStatus('error', `无法确认复位请求：${error.message} 正在查询后台状态。`);

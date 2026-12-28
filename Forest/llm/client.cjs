@@ -1,6 +1,6 @@
 'use strict';
 
-const { PATHS, configError, loadEnv } = require('../config.cjs');
+const { PATHS, configError, loadEnv } = require('../server/config.cjs');
 
 const DEFAULT_MODEL = 'qwen3.8-flash';
 const clientError = configError;
