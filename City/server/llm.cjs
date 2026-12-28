@@ -705,11 +705,11 @@ class MissionExecutor {
   async startPursuit(target, flight) {
     if (this.closed || this.pursuitActive) throw requestError('已有追踪正在执行或收尾，请等待完成。', 409);
     if (this.starting) throw requestError('区域巡查正在调度，请稍后重试。', 409);
-    // 联合巡查预留了地面应急机，高空监控机可继续监测原区域。
-    const hovering = this.groundTraffic ? [] : (this.mission?.tasks || []).filter(item => item.monitor.status === 'hovering');
+    // 优先交接目标所属街区的监控机，跨区取证时也可使用实际发现目标的监控机。
+    const hovering = (this.mission?.tasks || []).filter(item => item.monitor.status === 'hovering');
     const observation = monitoredTargets(hovering).find(item => item.target_id === target.id && item.status !== 'waiting');
-    const task = hovering.find(item => item.task_id === observation?.task_id) ||
-      hovering.find(item => item.target.zone_id === target.zone_id);
+    const task = hovering.find(item => item.target.zone_id === target.zone_id) ||
+      hovering.find(item => item.task_id === observation?.task_id);
     const observer = task?.monitor.drone_id ?? null;
     this.pursuitFrames.clear();
     const state = this.pursuit = {status: 'preparing', vehicle_id: target.id, zone_id: task?.target.zone_id ?? target.zone_id,
@@ -725,8 +725,7 @@ class MissionExecutor {
       if (fleet.filter(drone => drone.available && drone.name !== observer).length < needed)
         throw requestError(`本次追踪需要 ${needed} 架已落地的空闲无人机，请等待机队空闲后重试。`, 409);
       if (this.closed) throw Error('任务已停止。');
-      if (observer !== null) this.trafficSuspended = true;
-      this.pursuitPromise = this.runPursuit(state, flight);
+      this.pursuitPromise = this.runPursuit(state, flight, task);
       void this.pursuitPromise.finally(released);
       return {target_id: target.id, pursuit: structuredClone(state)};
     } catch (error) {
@@ -737,12 +736,24 @@ class MissionExecutor {
     }
   }
 
-  async runPursuit(state, flight) {
+  async runPursuit(state, flight, task) {
     const channel = `pursuit:${state.vehicle_id}`;
+    const monitor = task?.monitor;
+    const workerId = this.groundTraffic ? task?.task_id : 0;
+    const update = result => {
+      Object.assign(state, result);
+      if (!monitor) return;
+      const lead = state.drone_states.find(drone => drone.name === state.observer_id);
+      if (!lead || lead.phase === 'waiting') return;
+      monitor.position_m = lead.position_m;
+      monitor.status = {returning: 'returning', complete: 'returned', failed: 'return_failed'}[lead.phase] || 'tracking';
+      if (monitor.status === 'returned') this.groundTraffic?.monitorAircraft.delete(state.observer_id);
+    };
     try {
-      if (state.observer_id !== null) {
-        // 释放测速相机和高空机锁后，再把监控机交给追踪。
-        await Promise.all([...this.trafficSessions.keys()].map(id => this.stopTraffic(id)));
+      if (monitor) {
+        // 只关闭本机的测速会话，等相机和飞行锁释放后再交接。
+        await this.stopTraffic(workerId);
+        if (!this.groundTraffic) this.trafficSuspended = true;
       }
       if (state.stop_requested) { state.status = 'stopped'; return; }
       if (this.closed) throw Error('任务已停止，未开始追踪。');
@@ -751,7 +762,7 @@ class MissionExecutor {
         flight_speed: flight.flight_speed, by_drone: flight.by_drone, start_escape: true
       }, {channel, timeoutMs: 0, onEvent: event => {
         if (event?.type === 'pursuit_state') {
-          Object.assign(state, event.state);
+          update(event.state);
           if (state.escape_started) state.escape_started_at ??= Date.now();
           this.changed();
         }
@@ -761,13 +772,19 @@ class MissionExecutor {
           this.pursuitFrames.set(frame.camera, {latest: frame, lastVisible: frame.visible ? frame : previous?.lastVisible});
         }
       }});
-      Object.assign(state, result);
+      update(result);
       if (state.status !== 'complete' && state.status !== 'stopped')
         throw Error(state.error || '追踪未确认完成。');
     } catch (error) {
       Object.assign(state, {status: this.closed ? 'stopped' : 'failed', error: error.message});
     } finally {
       this.runtime.cancel(channel);
+      if (monitor?.status === 'hovering' && !this.closed && !this.trafficSessions.has(workerId)) {
+        // 追踪未接管就退出，原机继续测速。
+        this.trafficSuspended = false;
+        try { await this.startTraffic(task, workerId); }
+        catch (error) { monitor.traffic.error = error.message; }
+      }
       this.changed();
     }
   }
@@ -951,13 +968,12 @@ class MissionExecutor {
         identity = await this.runtime.request('person_identity', {person_id: personId},
           {channel: `location:${workerId}`, timeoutMs: this.timeoutMs});
         if (this.closed) return;
-        const inScope = identity?.zone_id === task.target.zone_id || this.mission.coverage &&
-          this.mission.tasks.some(region => region.target.zone_id === identity?.zone_id);
-        if (identity?.person_id !== personId || !inScope ||
-            !['patient', 'armed_person'].includes(identity.kind) ||
-            !personId.startsWith(identity.kind + '_') || !Array.isArray(identity.target_position) ||
+        if (identity?.person_id !== personId) throw Error('返回的人物ID与画面不符。');
+        if (!['patient', 'armed_person'].includes(identity.kind) || !personId.startsWith(identity.kind + '_'))
+          throw Error('人物类型与ID不符。');
+        if (!Array.isArray(identity.target_position) ||
             identity.target_position.length !== 3 || !identity.target_position.every(Number.isFinite))
-          throw Error('未核验到本街区的人物身份和地面坐标。');
+          throw Error('人物地面坐标缺失或无效。');
       } catch (error) {
         if (this.closed) return;
         if (!target) {
@@ -972,12 +988,14 @@ class MissionExecutor {
     }
     const kind = target?.status ?? identity.kind;
     const position = identity?.target_position ?? target.position_m;
+    // 画面可跨街区，record.zone_id 只表示巡查来源。
+    const zone = (typeof identity?.zone_id === 'string' && identity.zone_id.trim()) || target?.zone_id || null;
     Object.assign(detection, {person_id: personId, position_m: [...position]});
     const observation = {...record, description: detection.label, detections: [structuredClone(detection)]};
     if (!target) {
       target = {target_id: `target_${this.targets.length + 1}`, status: kind, visual_status: detection.visual_status ?? 'confirmed',
         evidence_id: detection.evidence_id,
-        person_id: personId,
+        person_id: personId, zone_id: zone,
         position_m: [...position], sightings: 0, rescue_id: null, response_id: null,
         first_observation: observation, last_observation: observation,
         confirmed_observation: detection.visual_status ? null : observation};
@@ -986,6 +1004,7 @@ class MissionExecutor {
       if (observedBefore(observation, target.first_observation)) target.first_observation = observation;
       if (observedBefore(target.last_observation, observation)) {
         target.last_observation = observation;
+        target.zone_id = zone;
         target.position_m = [...position];
       }
     }
@@ -1045,7 +1064,7 @@ class MissionExecutor {
 
   respondArmedPerson(target, record, confirmation) {
     const response = {response_id: `response_${this.mission.responses.length + 1}`, target_id: target.target_id,
-      task_id: record.task_id, zone_id: record.zone_id, image: record.image,
+      task_id: record.task_id, zone_id: target.zone_id, patrol_zone_id: record.zone_id, image: record.image,
       bbox: [...record.detections[0].bbox], drone_id: null,
       person_id: target.person_id, confirmation,
       target_position: target.position_m && [...target.position_m],
@@ -1065,7 +1084,7 @@ class MissionExecutor {
     const assign = name => {
       if (typeof name !== 'string' || !name.trim() || name !== name.trim() ||
           response.drone_id && response.drone_id !== name ||
-          this.mission.tasks.some(task => task.monitor.drone_id === name))
+          this.mission.tasks.some(task => task.monitor.drone_id === name && task.monitor.status !== 'returned'))
         throw Error('执行端返回的处置无人机ID无效或重复。');
       response.drone_id = name;
       response.status = 'responding';
@@ -1107,7 +1126,7 @@ class MissionExecutor {
 
   rescuePatient(target, record, confirmation) {
     const rescue = {rescue_id: `rescue_${this.mission.rescues.length + 1}`, target_id: target.target_id,
-      task_id: record.task_id, zone_id: record.zone_id, image: record.image,
+      task_id: record.task_id, zone_id: target.zone_id, patrol_zone_id: record.zone_id, image: record.image,
       bbox: [...record.detections[0].bbox], drone_id: null,
       person_id: target.person_id, confirmation,
       requested_position: target.position_m && [...target.position_m],
@@ -1135,7 +1154,7 @@ class MissionExecutor {
     const assign = name => {
       if (typeof name !== 'string' || !name.trim() || name !== name.trim() ||
           rescue.drone_id && rescue.drone_id !== name ||
-          this.mission.tasks.some(task => task.monitor.drone_id === name))
+          this.mission.tasks.some(task => task.monitor.drone_id === name && task.monitor.status !== 'returned'))
         throw Error('执行端返回的救援无人机ID无效或重复。');
       rescue.drone_id = name;
       rescue.status = 'delivering';
@@ -1146,6 +1165,10 @@ class MissionExecutor {
       const result = await this.runtime.request('deliver_medicine', {
         person_id: rescue.person_id, flight: this.mission.settings.tasks.delivery
       }, {channel, timeoutMs: 0, onEvent: event => {
+        if (event?.type === 'delivery_phase' && event.phase === 'queued') {
+          rescue.status = 'queued';
+          this.changed();
+        }
         if (event?.type === 'drone_selected') assign(event.drone_id);
         if (event?.type === 'delivery_phase' && event.phase === 'returning') {
           rescue.status = 'returning';
@@ -1435,7 +1458,8 @@ class LlmController {
       }
       try {
         const {history, session} = this.briefing;
-        send(response, 200, id === null ? {sessions: history.list(session)} : {reports: history.read(id, session)});
+        send(response, 200, id === null ? {sessions: history.list(session)} :
+          url.searchParams.get('replay') === '1' ? history.replay(id, session) : {reports: history.read(id, session)});
       } catch (error) {
         console.warn(`无法读取助手输出历史 (${error.code || error.name})`);
         send(response, 503, {error: '暂时无法读取助手输出历史。'});
@@ -1630,7 +1654,9 @@ class LlmController {
       catch { throw requestError('无法读取审阅请求。', 400); }
       const keys = data && Object.keys(data).sort().join(',');
       const manual = data?.confirmation === 'manual';
-      if (keys !== (manual ? 'case_id,confirmation,event_id,session_id' : 'case_id,event_id,session_id') ||
+      if (manual && !['delivery', 'response'].includes(data.disposition))
+        throw requestError('请明确选择送药或投网。', 400);
+      if (keys !== (manual ? 'case_id,confirmation,disposition,event_id,session_id' : 'case_id,event_id,session_id') ||
           typeof data.case_id !== 'string' || typeof data.session_id !== 'string' || !Number.isSafeInteger(data.event_id))
         throw requestError('审阅请求缺少有效的通报编号。', 400);
 
@@ -1659,9 +1685,12 @@ class LlmController {
             target.visual_status !== (manual ? 'unconfirmed' : 'confirmed'))
           throw requestError('请打开最新线索卡查看原图并确认派机。', 409);
         if (!['patient', 'armed_person'].includes(target.status)) throw requestError('请先核验人物身份。', 409);
+        const disposition = manual ? data.disposition : target.status === 'patient' ? 'delivery' : 'response';
+        if ((disposition === 'delivery') !== (target.status === 'patient'))
+          throw requestError('所选处置方式与仿真人物身份不符，未派机。请重新核对原图。', 409);
         if (manual) target.manual_observation = observation;
         if (previous) previous.superseded = true;
-        if (target.status === 'patient') executor.rescuePatient(target, observation, confirmation);
+        if (disposition === 'delivery') executor.rescuePatient(target, observation, confirmation);
         else executor.respondArmedPerson(target, observation, confirmation);
       } else if (entry.kind === 'vehicle') {
         if (manual) throw requestError('请从车辆通报开始追踪。', 409);
@@ -1719,10 +1748,12 @@ class LlmController {
       response.setHeader('Allow', 'GET, HEAD'); send(response, 405, {error: '请求方法错误。'}); return;
     }
     const mission = this.executor.mission;
-    const filename = mission?.mission_id === url.searchParams.get('mission_id') &&
-      this.executor.imageFiles.get(url.searchParams.get('id'));
-    if (!filename) { send(response, 404, {error: '本次任务不存在该异常图片。'}); return; }
     try {
+      const id = url.searchParams.get('mission_id');
+      const filename = url.searchParams.has('frame') ?
+        this.briefing.history.replayImage(id, url.searchParams.get('zone'), url.searchParams.get('frame')) :
+        mission?.mission_id === id && this.executor.imageFiles.get(url.searchParams.get('id'));
+      if (!filename) { send(response, 404, {error: '本次任务不存在该图片。'}); return; }
       const actual = fs.realpathSync(filename);
       const base = fs.realpathSync(path.join(this.executor.root, 'output'));
       const relative = path.relative(base, actual);

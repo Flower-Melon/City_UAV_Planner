@@ -15,7 +15,7 @@
   const historyDialog = $('briefing-history-dialog'), historySelect = $('briefing-history-session');
   const historyReports = $('briefing-history-reports'), historyStatus = $('briefing-history-status');
   const historyCards = new Map();
-  let historyRequest = 0, shownHistory, outputVersion;
+  let historyRequest = 0;
   let session, historySession;
   let reportRevision;
   let cases = [];
@@ -44,7 +44,7 @@
     view.review.replaceChildren();
     if (!key) return;
     const manual = item.review_mode === 'manual';
-    const submit = async (status, ...buttons) => {
+    const submit = async (status, buttons, disposition) => {
       for (const button of buttons) button.disabled = true;
       status.textContent = '正在提交。';
       status.classList.remove('briefing-warning');
@@ -52,7 +52,7 @@
         const response = await fetch('/api/llm/briefing/action', {
           method: 'POST', headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(45000),
           body: JSON.stringify({session_id: sessionId, case_id: item.id, event_id: item.event_id,
-            ...(manual && {confirmation: 'manual'})})
+            ...(manual && {confirmation: 'manual', disposition})})
         });
         const result = await response.json();
         if (!response.ok) throw Error(result.error || '暂时无法提交，请查看通报。');
@@ -71,28 +71,32 @@
       view.openManualReview = () => {
         view.manual = true;
         const footer = element('div', 'briefing-actions briefing-review briefing-image-review');
-        const status = element('p', '', '请核对原图中的目标和处置方式。');
+        const status = element('p', '', '视觉判断未通过核验，请查看红框内人员并选择处置方式。无法确认时请关闭。');
         status.setAttribute('role', 'status');
-        const confirm = action('人工确认' + item.review, async () => {
-          if (await submit(status, confirm) && footer.isConnected && dialog.open) dialog.close();
-        }, 'briefing-confirm');
-        confirm.disabled = true;
-        footer.append(status, confirm);
+        const buttons = [['delivery', '人工确认送药'], ['response', '人工确认投网']].map(([choice, label]) => {
+          const button = action(label, async () => {
+            if (await submit(status, buttons, choice) && footer.isConnected && dialog.open) dialog.close();
+          }, 'briefing-confirm');
+          button.disabled = true;
+          return button;
+        });
+        footer.append(status, ...buttons);
         const {dialog, image} = showPersonPhoto(item, footer);
         void image.decode().then(() => {
           image.parentElement.style.setProperty('--review-image-ratio', image.naturalWidth / image.naturalHeight);
-          confirm.disabled = false;
+          for (const button of buttons) button.disabled = false;
         }, () => {
           status.textContent = '原图加载失败，请重新打开照片。';
           status.classList.add('briefing-warning');
         });
       };
+      view.review.append(action('查看原图并选择送药或投网', view.openManualReview, 'briefing-confirm'));
       return;
     }
     if (item.kind === 'vehicle') {
       const status = element('p', 'briefing-meta');
       status.setAttribute('role', 'status');
-      const start = action('开始追踪', () => void submit(status, start), 'briefing-confirm');
+      const start = action('开始追踪', () => void submit(status, [start]), 'briefing-confirm');
       view.review.append(start, status);
       return;
     }
@@ -100,7 +104,7 @@
     status.setAttribute('role', 'status');
     const confirm = action('确认' + item.review, () => {
       view.manual = true;
-      void submit(status, confirm);
+      void submit(status, [confirm]);
     }, 'briefing-confirm');
     view.review.append(status, confirm);
   }
@@ -145,6 +149,7 @@
   }
 
   function personDescription(entry) {
+    if (entry.review_mode === 'manual') return '视觉判断（未核实） · ' + entry.description;
     const modelReviewed = entry.visual_status === 'confirmed' || entry.review_mode === 'manual' || entry.action?.confirmation === 'manual';
     return modelReviewed ? '视觉判断 · ' + entry.description : entry.description;
   }
@@ -372,39 +377,33 @@
     return card;
   }
 
-  function renderHistory(id, reports) {
-    if (shownHistory !== id) {
-      shownHistory = id;
-      historyCards.clear();
-    }
+  function renderHistory(reports) {
     const rows = [...reports].reverse().map((report, index) => {
       let card = historyCards.get(report.sequence);
       if (!card) {
         card = historyCard(report);
-        card.open = index === 0;
         historyCards.set(report.sequence, card);
       }
+      if (index === 0 && historyReports.firstElementChild !== card) card.open = true;
       return card;
     });
     place(historyReports, rows);
-    historyStatus.textContent = rows.length ? '' : '暂无助手输出。';
-    historyStatus.hidden = !!rows.length;
   }
 
+  const replay = window.cityReplay({renderHistory, phases, clock, element});
+
   async function fetchHistory(id) {
-    const query = id ? '?' + new URLSearchParams({session_id: id}) : '';
+    const query = id ? '?' + new URLSearchParams({session_id: id, replay: 1}) : '';
     const response = await fetch('/api/llm/briefing/history' + query, {cache: 'no-store', signal: AbortSignal.timeout(6000)});
-    if (!response.ok) throw Error('暂时无法读取助手输出历史。');
+    if (!response.ok) throw Error('暂时无法读取实验记录。');
     return response.json();
   }
 
   async function loadHistory(id) {
     const request = ++historyRequest;
-    if (!id || id !== shownHistory) {
-      historyReports.hidden = true;
-      historyStatus.textContent = '正在读取历史输出…';
-      historyStatus.hidden = false;
-    }
+    replay.clear();
+    historyStatus.textContent = '正在读取实验记录…';
+    historyStatus.hidden = false;
     try {
       if (!id) {
         const {sessions} = await fetchHistory();
@@ -420,10 +419,13 @@
         id = chosen?.id;
         if (id) historySelect.value = id;
       }
-      const {reports} = id ? await fetchHistory(id) : {reports: []};
+      const data = id && await fetchHistory(id);
       if (request !== historyRequest) return;
-      renderHistory(id, reports);
-      historyReports.hidden = false;
+      historyCards.clear();
+      const loaded = data && replay.load(id, data);
+      historyStatus.textContent = !loaded ? '暂无可回放的实验记录。' :
+        data.incomplete ? '部分记录不完整，已载入可用内容。' : '';
+      historyStatus.hidden = !historyStatus.textContent;
     } catch (error) {
       if (request !== historyRequest) return;
       historyStatus.textContent = error.message;
@@ -434,10 +436,9 @@
   $('briefing-history-open').onclick = () => { historyDialog.showModal(); void loadHistory(); };
   $('briefing-history-close').onclick = () => historyDialog.close();
   historySelect.onchange = () => { void loadHistory(historySelect.value); };
-  historyDialog.addEventListener('close', () => { historyRequest++; });
+  historyDialog.addEventListener('close', () => { historyRequest++; replay.clear(); });
 
   function render(feed) {
-    const previousHistorySession = historySession;
     historySession = feed.mission_id || feed.session_id;
     if (session !== feed.session_id) {
       session = feed.session_id;
@@ -449,13 +450,6 @@
       reportRevision = undefined;
     }
     renderTimeline(feed);
-    const version = `${historySession || ''}:${feed.report_count || 0}`;
-    if (version !== outputVersion) {
-      outputVersion = version;
-      if (historyDialog.open && (!historySelect.value || historySelect.value === historySession ||
-          historySelect.value === previousHistorySession))
-        void loadHistory(historySelect.value === historySession ? historySession : undefined);
-    }
     const current = $('briefing-current');
     current.hidden = feed.phase === 'idle';
     if (current.hidden) return;

@@ -105,6 +105,9 @@
     detailLocate.disabled = !hasPosition(target) || !window.liveMap?.isReady();
     detailRemove.disabled = busy || !online || acting || !!following;
   }
+  function existingTarget(kind, zoneId) {
+    return targets.find(target => target.kind === kind && (kind === 'vehicle' || target.zone_id === zoneId));
+  }
   function controls() {
     const target = selectedTarget();
     panel.hidden = !dialog.open && (!visible() || !target);
@@ -115,12 +118,17 @@
     $('abnormal-zone-hint').textContent = currentZone ? '可自动布置，也可在地图上指定位置' : '在地图上点击目标街区';
     $('abnormal-cancel').hidden = !picking;
     const kind = sceneKind.value;
-    const existing = targets.some(target => target.zone_id === currentZone?.id && target.kind === kind);
+    const existing = existingTarget(kind, currentZone?.id);
+    if (kind === 'vehicle') {
+      $('abnormal-zone-hint').textContent = existing
+        ? '全图已有异常车辆，移除后可重新添加'
+        : '全图最多一辆异常车辆，请选择所属街区';
+    }
     const unavailable = busy || !currentZone || !window.liveMap?.isReady();
     sceneKind.disabled = busy || !!picking;
     sceneAdd.textContent = existing ? '定位' : '添加';
-    sceneAdd.disabled = unavailable || !!picking || (!existing && !online);
-    scenePlace.hidden = kind === 'vehicle' || existing;
+    sceneAdd.disabled = busy || !!picking || !window.liveMap?.isReady() || (!existing && (!currentZone || !online));
+    scenePlace.hidden = kind === 'vehicle' || !!existing;
     scenePlace.disabled = unavailable || !!picking || !online;
   }
   function cancelPick() {
@@ -184,10 +192,10 @@
     message(`已定位到${target.zone_name || currentZone?.properties.name || '当前街区'}的${names[target.kind]}。`);
   }
   function addScene(kind) {
-    if (busy || !currentZone) return;
-    const existing = targets.find(target => target.zone_id === currentZone.id && target.kind === kind);
+    if (busy) return;
+    const existing = existingTarget(kind, currentZone?.id);
     if (existing) { locate(existing); return; }
-    if (!online) return;
+    if (!currentZone || !online) return;
     void runJob('spawn', {kind, zone_id: currentZone.id, behavior: 'speeding'});
   }
   function pickPosition(kind) {
@@ -200,7 +208,7 @@
       if (window.liveMap.spawnZoneAt(position)?.id !== zone.id) {
         message(`请在${zone.properties.name}所属范围内选点，或取消后更换街区。`, true); return;
       }
-      const existing = targets.find(target => target.zone_id === zone.id && target.kind === kind);
+      const existing = existingTarget(kind, zone.id);
       if (existing) { cancelPick(); locate(existing); return; }
       window.liveMap.setPendingPoint(position);
       void runJob('spawn', {kind, zone_id: zone.id, position, behavior: 'speeding'});

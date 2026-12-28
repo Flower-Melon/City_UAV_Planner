@@ -1,6 +1,6 @@
 """网页与 Python 能力之间的通信适配；每条请求只完成一个操作。"""
 
-from contextlib import contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 import json
 import logging
 import math
@@ -239,14 +239,20 @@ class PythonBridge:
             return fleet
         if operation == "reset":
             from UAV.API.reset_uav import reset_uav
-            from UAV.API.deliver_medicine import _Delivery
-            from UAV.API.respond_armed_person import _Response
+            from UAV.API.deliver_medicine import _Delivery, _DELIVERY_LOCK
+            from UAV.API.respond_armed_person import _Response, _RESPONSE_LOCK
             from UAV.runtime.airsim_client import AirSimClient
-            reset_uav()
-            # 同时清理历史或手动演示留下的部件，不依赖当前网页的任务记录。
-            with AirSimClient() as client:
-                _Delivery(client).command("reset")
-                _Response(client).command("reset")
+            # 先拿齐设备锁再复位机队，避免只复位了一部分。
+            with ExitStack() as locks:
+                for lock, device in ((_DELIVERY_LOCK, "药箱"), (_RESPONSE_LOCK, "投网设备")):
+                    if not lock.acquire(blocking=False):
+                        raise RuntimeError(f"{device}仍在使用，无法复位")
+                    locks.callback(lock.release)
+                reset_uav()
+                # 同时清理历史或手动演示留下的部件，不依赖当前网页的任务记录。
+                with AirSimClient() as client:
+                    _Delivery(client).command("reset")
+                    _Response(client).command("reset")
             return {"reset": True}
         if operation == "respond_armed_person":
             from UAV.API.respond_armed_person import respond_armed_person

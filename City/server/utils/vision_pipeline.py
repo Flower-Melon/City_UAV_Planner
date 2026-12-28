@@ -10,13 +10,10 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from Model.yolov26.predict import CROP_SIZE
-
 LOG_TIMEZONE = timezone(timedelta(hours=8))
 # 仅在仿真巡查使用，较低分数的框仍需与曝光时的场景人物唯一匹配。
 SIMULATION_PERSON_CONFIDENCE = 0.45
 SIMULATION_PATIENT_MATCH_MARGIN_M = 1.0
-SIMULATION_REVIEW_PADDING_M = 1.25
 SIMULATION_PERSON_ID = re.compile(r"(patient|armed_person)_[0-9]+")
 PENDING_DESCRIPTION = "已取得人员线索，正在核验画面。"
 REVIEW_DESCRIPTION = "视觉核验暂未取得结果，请查看原图。"
@@ -43,7 +40,7 @@ def validate_detections(detections):
         if (not isinstance(detection, dict)
                 or set(detection) - {"visual_status", "bbox_source"} != {"status", "label", "bbox"}
                 or detection.get("visual_status", "confirmed") not in ("pending", "confirmed", "unconfirmed")
-                or detection.get("bbox_source", "yolo") not in ("yolo", "frame_projection")
+                or detection.get("bbox_source", "yolo") != "yolo"
                 or not isinstance(detection["label"], str) or not detection["label"].strip()
                 or len(detection["label"]) > 120):
             raise ValueError("人员线索需要有效的类别、核验状态、说明和检测框")
@@ -114,7 +111,7 @@ def _rotate(vector, quaternion):
 
 
 def capture_person_projections(frame, width, height):
-    """将曝光时的人物范围投影到原图，供人物关联与漏检兜底共用。"""
+    """将曝光时的人物范围投影到原图。"""
     if not isinstance(frame, dict) or not frame.get("people_at_capture"):
         return {}
     try:
@@ -148,10 +145,9 @@ def capture_person_projections(frame, width, height):
     return projections
 
 
-def capture_person_matches(frame, detections, width, height, *, projections=None):
+def capture_person_matches(frame, detections, width, height):
     """按曝光位置在每个原图框内查找唯一人物，匹配过程不使用分类结果。"""
-    if projections is None:
-        projections = capture_person_projections(frame, width, height)
+    projections = capture_person_projections(frame, width, height)
     matches = []
     for detection in detections:
         left, top, right, bottom = (value * size / 1000
@@ -161,16 +157,6 @@ def capture_person_matches(frame, detections, width, height, *, projections=None
             for u, v, scale in points)]
         matches.append(candidates[0] if len(candidates) == 1 else None)
     return matches
-
-
-def projected_person_bounds(projection, width, height, *, padding=0):
-    points, radius, _ = projection
-    radius += padding
-    left = max(0, math.floor(min(u - scale * radius for u, _, scale in points)))
-    top = max(0, math.floor(min(v - scale * radius for _, v, scale in points)))
-    right = min(width, math.ceil(max(u + scale * radius for u, _, scale in points)))
-    bottom = min(height, math.ceil(max(v + scale * radius for _, v, scale in points)))
-    return [left, top, right, bottom] if left < right and top < bottom else None
 
 
 def locate_target(image_path, bbox):
@@ -325,17 +311,7 @@ class SearchVisionPipeline:
         simulation = frame is not None
         output_dir = image_path.parent.parent / "llm_analysis"
         options = {"conf": SIMULATION_PERSON_CONFIDENCE} if simulation else {}
-        try:
-            yolo = self.predictor.predict(image_path, dual_scale=True, **options)
-        except Exception as error:
-            if not simulation:
-                raise
-            with Image.open(image_path) as source:
-                width, height = source.size
-            result = self._simulation_result(image_path, output_dir, [], frame, width, height, yolo_error=type(error).__name__)
-            if result["detections"]:
-                return result
-            raise
+        yolo = self.predictor.predict(image_path, dual_scale=True, **options)
         width, height = yolo["image_size"]["width"], yolo["image_size"]["height"]
         if simulation:
             return self._simulation_result(image_path, output_dir, yolo["detections"], frame, width, height)
@@ -404,64 +380,30 @@ class SearchVisionPipeline:
         self._write_result(image_path, output_dir, result, targets)
         return result
 
-    def _simulation_result(self, image_path, output_dir, yolo_targets, frame, width, height, *, yolo_error=None):
+    def _simulation_result(self, image_path, output_dir, yolo_targets, frame, width, height):
         sizes = (width, height, width, height)
         boxes = [{"bbox": [value * 1000 / size for value, size in zip(target["bbox_xyxy"], sizes)]}
                  for target in yolo_targets]
-        projections = capture_person_projections(frame, width, height)
-        associations = capture_person_matches(frame, boxes, width, height, projections=projections)
-        targets, clues, detections = [], {}, []
-        for target, person_id in zip(yolo_targets, associations):
+        associations = capture_person_matches(frame, boxes, width, height) if boxes else []
+        targets, clues, detections = [], [], []
+        for target, box, person_id in zip(yolo_targets, boxes, associations):
             record = {**target, "crop_image": f"../yolo_detection/{target['crop_image']}"}
             targets.append(record)
             if person_id is None or person_id in clues:
                 record.update(status="unmatched" if person_id is None else "duplicate", person_id=person_id)
             else:
-                record["source"] = "yolo"
-                clues[person_id] = record
-        for person_id, projection in projections.items():
-            if person_id in clues:
-                continue
-            bounds = projected_person_bounds(projection, width, height)
-            if bounds:
-                record = {"class_name": "person", "bbox_xyxy": bounds, "source": "frame_projection"}
-                targets.append(record)
-                clues[person_id] = record
-        if clues:
-            crop_dir = output_dir / "crops"
-            crop_dir.mkdir(parents=True, exist_ok=True)
-            with Image.open(image_path) as source:
-                for index, (person_id, record) in enumerate(clues.items(), 1):
-                    crop_box = projected_person_bounds(projections[person_id], width, height,
-                                                       padding=SIMULATION_REVIEW_PADDING_M)
-                    yolo_crop = record.get("crop_bbox_xyxy")
-                    if yolo_crop and crop_box:
-                        crop_box = [min(a, b) if axis < 2 else max(a, b)
-                                    for axis, (a, b) in enumerate(zip(crop_box, yolo_crop))]
-                    elif yolo_crop:
-                        crop_box = yolo_crop
-                    crop = source.crop(crop_box).convert("RGB")
-                    scale = max(1.0, CROP_SIZE / max(crop.size))
-                    if scale > 1:
-                        crop = crop.resize(tuple(max(1, round(size * scale)) for size in crop.size),
-                                           Image.Resampling.LANCZOS)
-                    crop_name = f"{image_path.stem}_{index:03d}_person.jpg"
-                    crop.save(crop_dir / crop_name, format="JPEG", quality=95)
-                    record.update(status="person", description=PENDING_DESCRIPTION, visual_status="pending", person_id=person_id,
-                                  crop_image=f"crops/{crop_name}", crop_bbox_xyxy=crop_box,
-                                  crop_size={"width": crop.width, "height": crop.height})
-                    box = [value * 1000 / size for value, size in zip(record["bbox_xyxy"], sizes)]
-                    detections.append({"status": "person", "label": PENDING_DESCRIPTION, "visual_status": "pending",
-                                       "bbox": box, "bbox_source": record["source"]})
+                record.update(source="yolo", status="person", description=PENDING_DESCRIPTION,
+                              visual_status="pending", person_id=person_id)
+                clues.append(person_id)
+                detections.append({"status": "person", "label": PENDING_DESCRIPTION, "visual_status": "pending",
+                                   "bbox": box["bbox"], "bbox_source": "yolo"})
         result = {
             "status": "abnormal" if detections else "normal",
             "description": "；".join(detection["label"] for detection in detections)[:2000],
-            "detections": detections, "person_matches": list(clues), "analysis_source": "simulation",
+            "detections": detections, "person_matches": clues, "analysis_source": "simulation",
             "yolo_detection_count": len(yolo_targets), "llm_skipped": True, "llm_requested": False,
             "analysis_failed": False, "target_errors": [], "llm_duration_ms": 0,
         }
-        if yolo_error:
-            result["yolo_error"] = yolo_error
         if targets:
             self._write_result(image_path, output_dir, result, targets)
         return result

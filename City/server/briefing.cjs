@@ -177,12 +177,19 @@ class BriefingHistory {
     for (const id of ids) {
       if (id === activeId || id === active?.id) continue;
       const files = this.files(id);
-      if (!files.length) continue;
+      if (!files.length) {
+        const directory = path.join(this.output, missionDirectoryName(id));
+        if (archivedMissionId(directory) === id) {
+          const mission = JSON.parse(fs.readFileSync(path.join(directory, 'mission.json'), 'utf8'));
+          sessions.push({id, at: Date.parse(mission.started_at) || 0, instruction: mission.instruction, count: 0});
+        }
+        continue;
+      }
       const firstFile = files.reduce((first, file) => path.basename(file).localeCompare(path.basename(first), undefined, {numeric: true}) < 0 ? file : first);
       const first = JSON.parse(fs.readFileSync(firstFile, 'utf8'));
       sessions.push({id, at: first.at, instruction: first.instruction, count: files.length});
     }
-    if (active?.reports.length) sessions.push({id: activeId, at: active.reports[0].at,
+    if (active?.reports.length || active?.missionId) sessions.push({id: activeId, at: active.reports[0]?.at ?? Date.now(),
       instruction: active.instruction, count: active.reports.length});
     return sessions.sort((left, right) => right.at - left.at);
   }
@@ -191,6 +198,51 @@ class BriefingHistory {
     if (active?.id === id || active?.missionId === id) return active.reports;
     return this.files(id).map(file => JSON.parse(fs.readFileSync(file, 'utf8')))
       .sort((left, right) => left.sequence - right.sequence);
+  }
+
+  replay(id, active) {
+    const result = {reports: this.read(id, active), snapshots: [], frames: []};
+    const directory = path.join(this.output, missionDirectoryName(id));
+    if (archivedMissionId(directory) !== id) return result;
+    const mission = JSON.parse(fs.readFileSync(path.join(directory, 'mission.json'), 'utf8'));
+    const log = path.join(directory, 'briefings', 'events.jsonl');
+    if (fs.existsSync(log)) {
+      for (const line of fs.readFileSync(log, 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          const row = JSON.parse(line);
+          if (row.mission_id === id && row.events?.length) result.snapshots.push(row);
+        } catch { result.incomplete = true; }
+      }
+    }
+    for (const {task_id, zone_id} of mission.regions || []) {
+      if (!zoneDirectoryName.test(zone_id)) continue;
+      const file = path.join(directory, 'regions', zone_id, 'search', 'capture', 'frame.json');
+      if (!fs.existsSync(file)) continue;
+      try {
+        for (const {image, drone_id, position_m, captured_at_ms} of JSON.parse(fs.readFileSync(file, 'utf8'))) {
+          if (!/^\d+\.jpg$/.test(image) || !Number.isFinite(captured_at_ms)) continue;
+          result.frames.push({task_id, zone_id, image, drone_id, position_m, at: captured_at_ms});
+        }
+      } catch { result.incomplete = true; }
+    }
+    if (!result.snapshots.length) {
+      for (const [date, title] of [[mission.started_at, '任务开始'], [mission.finished_at, '任务结束']]) {
+        const at = Date.parse(date);
+        if (Number.isFinite(at)) result.snapshots.push({events: [{at, title, detail: mission.instruction}]});
+      }
+    }
+    return result;
+  }
+
+  replayImage(id, zone, image) {
+    const name = missionDirectoryName(id);
+    if (!name || !zone || !zoneDirectoryName.test(zone) || !/^\d+\.jpg$/.test(image)) return;
+    const directory = path.join(this.output, name);
+    if (archivedMissionId(directory) !== id) return;
+    const file = path.join(directory, 'regions', zone, 'search', 'capture', image);
+    if (fs.existsSync(file) && fs.realpathSync(file) === path.join(fs.realpathSync(directory),
+      'regions', zone, 'search', 'capture', image)) return file;
   }
 }
 
@@ -365,14 +417,16 @@ class MissionFeed {
         const trigger = task.monitor.trigger;
         if (trigger) fact('monitor-trigger:' + task.task_id, true, 'flow', name + ' · 路口检测到超速',
           `探头 ${trigger.probe_id} 测得 ${trigger.speed_kmh.toFixed(1)} km/h`, zone);
-        const monitorLabel = monitorLabels[monitor] || (trigger && {
+        const pursuitLabel = {tracking: '监控机已转为主追机', returning: '主追机正在返航',
+          returned: '主追机已返航降落', return_failed: '主追机返航失败'}[task.monitor.status];
+        const monitorLabel = pursuitLabel || monitorLabels[monitor] || (trigger && {
           queued: '等待可用监控机', flying: '监控机正在前往', failed: '监控机派发失败'
         }[task.monitor.status]);
         // 临时校时和稳定过程不改变上次已通报的监测状态。
-        if (monitorLabel && (monitor !== 'stopped' || session.facts.has('monitor:' + task.task_id)))
-          fact('monitor:' + task.task_id, monitorLabel, monitor === 'failed' || task.monitor.status === 'failed' ? 'issue' : 'flow',
+        if (monitorLabel && (pursuitLabel || monitor !== 'stopped' || session.facts.has('monitor:' + task.task_id)))
+          fact('monitor:' + task.task_id, monitorLabel, monitor === 'failed' || ['failed', 'return_failed'].includes(task.monitor.status) ? 'issue' : 'flow',
             name + ' · ' + monitorLabel, task.monitor.traffic.error || task.monitor.error, zone,
-            task.monitor.drone_id ? `监控机 ${task.monitor.drone_id}` : '');
+            task.monitor.drone_id ? `${pursuitLabel ? '主追机' : '监控机'} ${task.monitor.drone_id}` : '');
         const issues = task.vision.status === 'failed' || task.vision.status === 'completed_with_errors';
         if (issues) fact('vision:' + task.task_id, true, 'issue', name + '有图像待复核',
           '部分照片的识别或定位未完成。', zone);
@@ -411,23 +465,26 @@ class MissionFeed {
       const retry = action?.status === 'failed' && !!target?.position_m;
       const reviewMode = target && record.image_url && (!action || retry) ?
         confirmed ? 'visual' : target.unconfirmed_observation ? 'manual' : null : null;
-      const review = reviewMode ? (retry ? '重新' : '') + (target.status === 'patient' ? '派机送药' : '派机处置') : null;
-      const status = retry && review ? '执行失败，可重新派机' : actionLabels[actionStatus] || (reviewMode === 'visual' ? '待确认派机' : visualStatus === 'pending' ? '视觉核验中' :
+      const review = reviewMode === 'manual' ? '人工复核：送药或投网' :
+        reviewMode ? (retry ? '重新' : '') + (target.status === 'patient' ? '派机送药' : '派机处置') : null;
+      const status = action?.rescue_id && actionStatus === 'queued' ? '等待药箱' :
+        retry && review ? '执行失败，可重新派机' : actionLabels[actionStatus] || (reviewMode === 'visual' ? '待确认派机' : visualStatus === 'pending' ? '视觉核验中' :
         visualStatus === 'unconfirmed' ? '待复核' : '身份待核验');
       const title = confirmed ? (detection.status === 'patient' ? '发现医疗救助对象' : '发现持刀人员') : '人员线索';
-      const zone = record.zone_id, where = this.zoneName(zone);
+      const zone = target?.zone_id ?? record.zone_id, where = this.zoneName(zone);
       const point = position(target?.position_m);
       const description = visualStatus === 'pending' ? '已取得人员线索，正在核验画面。' :
         visualStatus ? detection.label || record.description : '照片中发现人员异常线索，需要核验画面中的人物身份。';
       this.saveCase(session, changes, {id, kind: 'person', title, status, zone, where, position: point,
-        description, visual_status: visualStatus, person_id: target?.person_id ?? detection.person_id, target_id: target?.target_id,
+        patrol_zone_id: record.zone_id, description, visual_status: visualStatus,
+        person_id: target?.person_id ?? detection.person_id, target_id: target?.target_id,
         location_error: detection.location_error, review, review_mode: reviewMode,
-        action: action && {label: action.rescue_id ? '药品救援' : '现场处置',
+        action: action && {label: action.rescue_id ? '药品救援' : '投网处置',
           confirmation: action.confirmation, status: actionStatus, drone: action.drone_id, error: action.error},
         image: {url: record.image_url, name: record.image, bbox: detection.bbox,
           bbox_source: detection.bbox_source, at: record.observed_at,
           drone: record.drone_id}}, JSON.stringify([title, status, visualStatus, target?.target_id, record.task_id, record.image, description, point,
-          review, reviewMode, action?.confirmation, action?.drone_id, action?.error, detection.location_error]),
+          zone, review, reviewMode, action?.confirmation, action?.drone_id, action?.error, detection.location_error]),
       [where, title, action?.confirmation === 'manual' && '人工确认', status].filter(Boolean).join(' · '),
       [description, action?.error || detection.location_error].filter(Boolean).join('。'));
     };

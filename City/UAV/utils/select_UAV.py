@@ -77,7 +77,7 @@ def _hovering_observers(frame, fleet, target_position):
 
 
 def _reserve_pursuit_UAVs(client, frame, observer_id, target_position, *, auto_observer=True):
-    """锁定三机，返回名称、任务锁及是否返回监控位置。"""
+    """锁定三机，返回名称、任务锁及是否从空中接手。"""
     with vehicle_lock("__select_UAV__"):
         selected = []
         try:

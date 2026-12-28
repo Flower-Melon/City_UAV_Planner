@@ -327,17 +327,22 @@ def road_graph():
 def spawn_vehicle(position=None, *, zone_id=None) -> str:
     """按街区zone_id或参考坐标position生成，返回可供AirSim查询的唯一车辆ID。
 
-    同一街区最多一辆异常车，在街区外围车道自动选择出生点，默认超速行驶。
+    全图最多一辆异常车，在街区外围车道自动选择出生点，默认超速行驶。
     指定zone_id时直接绑定该街区；同时传position可选择街区外围的出生参考点。
     仅指定position时取所在或最近地块。
     仅生成网页地图上的顺时针闭环；地块外围路网无法顺时针闭环时抛出异常。
     返回前已确认车辆在运行中的 UE 世界生成并注册控制器。
     """
+    from UAV.runtime.flight_control import vehicle_lock
+
     if position is not None:
         position = position_xy(position)
     settings = _VEHICLE_SETTINGS.copy()
-    route = road_graph().loop(position, zone_id=zone_id)
-    with AirSimClient(timeout=45) as client:
+    # 查询和创建共用跨进程锁，避免多个请求同时看到空场景。
+    with vehicle_lock("__spawn_abnormal_vehicle__"), AirSimClient(timeout=45) as client:
+        if client.call("simListSceneObjects", r"^abnormal_vehicle_[0-9]+$"):
+            raise ValueError("全图仅允许一辆异常车辆，请先移除已有车辆")
+        route = road_graph().loop(position, zone_id=zone_id)
         prepared = request(client, "prepare", route=route, settings=settings)
         name = prepared["vehicle_id"]
         spawned = None

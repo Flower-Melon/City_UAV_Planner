@@ -39,7 +39,9 @@ class GroundTraffic:
         if not isinstance(zone_ids, list) or len(zone_ids) < 2:
             raise ValueError('路口监测需要至少两个巡查区域')
         zones = _search_zones()
-        self.areas = {zone: _scope_geometry(zones.get(zone)) for zone in zone_ids}
+        self.zone_ids = set(zone_ids)
+        for zone in self.zone_ids:
+            _scope_geometry(zones.get(zone))
         self.speed_limit_kmh = speed_limit_kmh
         self.log_path = editor_log()
         self.events_dir = self.log_path.parent.parent / 'TrafficProbes'
@@ -57,7 +59,7 @@ class GroundTraffic:
 
     def step(self):
         from Scene.probe.get_probe_records import _read_probe_records
-        from shapely.geometry import Point
+        from UAV.runtime.airsim_client import AirSimClient
 
         try:
             page = _read_probe_records(self.events_dir, start=self.started_at, cursor=self.cursor)
@@ -67,18 +69,25 @@ class GroundTraffic:
             self.started_at = self.simulation_time()
             self.cursor = None
             return []
-        self.cursor = page['cursor']
+        speeding = [row for row in page['records'] if isinstance(row.get('truth_id'), str)
+                    and row['truth_id'] and math.isfinite(row['speed_kmh'])
+                    and row['speed_kmh'] > self.speed_limit_kmh]
         alerts = []
-        for row in page['records']:
-            speed = row['speed_kmh']
-            if not math.isfinite(speed) or speed <= self.speed_limit_kmh:
-                continue
-            point = Point(row['xy_m'][:2])
-            distance, _, zone = min((geometry.distance(point), geometry.centroid.distance(point), zone)
-                                    for zone, geometry in self.areas.items())
-            if distance <= MONITOR_ROAD_MARGIN_M:
-                alerts.append({'zone_id': zone, 'probe_id': row['probe'], 'speed_kmh': speed,
-                               't': row['t'], 'session': page['session']})
+        if speeding:
+            # 路口可能跨街区，按当前车辆绑定的街区派机，不用探头坐标猜测归属。
+            with AirSimClient(timeout=15) as client:
+                context = geometry_request(client, 'fusion_context', log_path=self.log_path)
+            owners = {target['id']: target['zone_id'] for target in context['targets']}
+            triggered = set()
+            for row in speeding:
+                zone = owners.get(row['truth_id'])
+                if zone not in self.zone_ids or zone in triggered:
+                    continue
+                triggered.add(zone)
+                alerts.append({'zone_id': zone, 'truth_id': row['truth_id'], 'probe_id': row['probe'],
+                               'speed_kmh': row['speed_kmh'], 't': row['t'], 'session': page['session']})
+        # 查询失败时保留原游标，下一轮重试同一批告警。
+        self.cursor = page['cursor']
         return alerts
 
 

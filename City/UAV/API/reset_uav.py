@@ -6,7 +6,6 @@ import json
 import math
 from pathlib import Path
 import sys
-import threading
 import time
 
 # 支持 python UAV/API/reset_uav.py 直接运行。
@@ -18,7 +17,8 @@ from ..runtime.airsim_client import AirSimClient
 from ..runtime.airsim_state import calibrate, uses_pose_flight, vector, vehicle_name
 from ..runtime.flight_control import vehicle_lock, write_pose
 
-_RESET_LOCK = threading.Lock()
+# 单机复位也会修改全局 simPause 状态，不同进程须串行复位。
+_RESET_LOCK = vehicle_lock("__reset_uav__")
 
 
 def _euler(quaternion):

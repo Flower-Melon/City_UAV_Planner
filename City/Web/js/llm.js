@@ -165,7 +165,7 @@
     if (data.archived && !data.execution && !pending && form.hidden) {
       clearTask();
       window.dispatchEvent(new CustomEvent('mission:reset', {detail: {archived: true}}));
-      setStatus('idle', '上一轮已归档，可在“历史输出”查看。' +
+      setStatus('idle', '上一轮已归档，可在“实验回放”查看。' +
         (data.standby?.length ? `${data.standby.join('、')} 保持悬停，新一轮会接着用。` : '') + '请输入新任务。');
       controls();
       if (!$('llm-panel').hidden) input.focus();
@@ -186,7 +186,8 @@
       const messages = {running: mission.tasks.some(task => task.status === 'analyzing') ?
         '巡查机已返航，正在完成照片分析。' : mission.tasks.some(task => task.monitor.status === 'flying')
           ? '人员巡查进行中 · 车辆监测等待监控机就位。' : '人员巡查与车辆监测正在进行。',
-        completed: '搜索已完成 · 巡查机已返航降落，监控机保持高空悬停。',
+        completed: mission.tasks.some(task => task.monitor.status === 'hovering') ?
+          '搜索已完成 · 巡查机已返航降落，监控机保持高空悬停。' : '搜索已完成 · 巡查机已返航降落。',
         failed: '任务执行失败。' + (mission.tasks.find(task => task.error)?.error || rescues.find(rescue => rescue.error && !rescue.superseded)?.error ||
           responses.find(response => response.error && !response.superseded)?.error || '')};
       if (mission.coverage) {

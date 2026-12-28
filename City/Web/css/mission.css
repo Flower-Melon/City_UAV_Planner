@@ -90,7 +90,8 @@ summary.briefing-item-heading:hover { color: var(--accent); }
 .briefing-review .briefing-confirm { border-color: var(--warn); background: var(--warn); color: var(--warn-ink); font-weight: 600; }
 .briefing-review .briefing-confirm:hover:not(:disabled) { background: #f7c77e; }
 #llm-image-detail:has(.briefing-image-review) .llm-anomaly-image { max-width: calc(max(130px, 92dvh - 180px) * var(--review-image-ratio, 1.7778)); margin-inline: auto; }
-.briefing-image-review p { margin: 0 0 6px; }
+.briefing-review.briefing-image-review:not(:empty) { display: flex; align-items: center; gap: 8px; position: sticky; bottom: 0; padding: 8px 0; background: var(--bg-1); }
+.briefing-image-review p { flex: 1 1 280px; margin: 0; }
 .briefing-archive, .briefing-case-history { margin-top: 4px; color: var(--text-2); font-size: var(--fs-xs); }
 .briefing-archive > summary, .briefing-case-history > summary { width: fit-content; cursor: pointer; }
 .briefing-archive .briefing-event-list { margin-top: 8px; }
@@ -164,4 +165,38 @@ summary.briefing-item-heading:hover { color: var(--accent); }
   .mission-column { scroll-margin-top: var(--header-h); border-right: 0; border-bottom: 1px solid var(--line-soft); }
   .mission-body { overflow: visible; scrollbar-gutter: auto; }
   .mission-composer { max-height: none; }
+}
+
+/* 实验回放 */
+#briefing-history-open { display: inline-flex; align-items: center; gap: 6px; }
+#briefing-history-open svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.briefing-history-dialog { width: min(1150px, 95vw); max-height: 95dvh; overflow: auto; }
+.briefing-history-dialog select { padding: 6px 8px; background: var(--bg-3); border: 1px solid var(--line); border-radius: var(--radius-ctrl); }
+#briefing-history-session { flex: 1; width: 0; }
+#replay { font-size: var(--fs-xs); }
+.replay-controls { display: flex; gap: 7px; align-items: center; margin: 12px 0; flex-wrap: wrap; }
+.replay-controls button { padding: 5px 10px; }
+#replay-play { color: #70e5cd; border-color: #356d64; }
+#replay-cursor { flex: 1; min-width: 90px; accent-color: #63d8c3; }
+#replay-time { font-variant-numeric: tabular-nums; color: var(--text-2); }
+.replay-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr); gap: 16px; height: min(68dvh, 750px); }
+.replay-visual { display: grid; grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr); min-height: 0; background: #0d1921; border-radius: 9px; overflow: hidden; }
+.replay-visual:has(a[hidden]) { grid-template-rows: minmax(0, 1fr) auto; }
+#replay-map, #replay-photo, #replay-photo img { width: 100%; height: 100%; display: block; min-height: 0; object-fit: contain; }
+#replay-photo[hidden] { display: none; }
+#replay-photo { cursor: zoom-in; }
+#replay-caption { background: var(--bg-3); color: var(--text-2); padding: 7px 12px; text-align: center; }
+.replay-log { min-height: 0; overflow: auto; padding-right: 6px; overflow-anchor: none; }
+.replay-log h3 { margin: 16px 0 8px; font-size: var(--fs-sm); }
+.replay-log > h3:first-child { margin-top: 0; color: #70e5cd; }
+#replay-zones > div { display: flex; gap: 8px; justify-content: space-between; padding: 5px 0; border-bottom: 1px solid var(--line-soft); }
+#replay-zones span:last-child { color: var(--text-2); text-align: right; }
+#replay-events { display: grid; max-height: 190px; gap: 6px; overflow: auto; }
+#replay-events button { text-align: left; line-height: 1.55; font-variant-numeric: tabular-nums; }
+#replay-events span { display: block; color: var(--text-2); overflow-wrap: anywhere; }
+#briefing-history-reports:empty::after { content: '当前时刻暂无研判'; color: var(--text-2); }
+@media (max-width: 760px) {
+  .replay-grid { display: block; height: auto; }
+  .replay-visual { height: 52dvh; margin-bottom: 12px; }
+  #replay-cursor { order: 1; flex-basis: 100%; }
 }

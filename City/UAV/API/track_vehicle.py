@@ -22,11 +22,12 @@ from PIL import Image
 from Scene.vehicle.spawn_vehicle import request as ue_request
 from ..runtime.airsim_client import AirSimClient
 from ..runtime.airsim_state import WorldFrame
-from ..runtime.flight_control import FLIGHT_PERIOD, FlightControl, wait_for_flight_tick
+from ..runtime.flight_control import FLIGHT_PERIOD, FlightControl, vehicle_lock, wait_for_flight_tick
 from ..utils.plan_flight_path import _buildings, _clear_path, _flight_graph, _positive, clearance_height
 from ..utils.select_UAV import _reserve_pursuit_UAVs
 
 
+_CAMERA_LOCK = vehicle_lock("__pursuit_camera__")
 FOLLOW_SECONDS = 40.0
 FORMATION_DISTANCE_M = 24.0
 FORMATION_GRACE_S = 1.5
@@ -43,12 +44,12 @@ logger = logging.getLogger(__name__)
 
 
 class DemoDrone:
-    def __init__(self, client, frame, name, returns_to_monitor, slot, speed):
+    def __init__(self, client, frame, name, airborne, slot, speed):
         position, _, origin = frame.vehicle(name)
         self.flight = FlightControl(client, frame, name, origin)
         self.name = name
-        self.home = tuple(position if returns_to_monitor else frame.home(name))
-        self.returns_to_monitor = returns_to_monitor
+        self.home = tuple(frame.home(name))
+        self.airborne = airborne
         self.role, self.ahead, self.side, self.height = ROLES[slot]
         self.delay = slot * 1.2
         self.speed = speed
@@ -60,15 +61,20 @@ class DemoDrone:
         self.return_route = []
         self.follow_goal = None
 
+    def activate(self):
+        if not self.active:
+            self.flight.prepare()
+            self.home_yaw = self.flight.yaw
+            self.active = True
+            self.phase = 'preparing'
+
     def follow(self, goal, xy):
         flight = self.flight
-        if not self.active:
-            flight.prepare()
-            self.home_yaw = flight.yaw
-            self.active = True
+        self.activate()
+        if self.phase == 'preparing':
             position = flight.position
             minimum = max(position[2], goal[2])
-            if not self.returns_to_monitor:
+            if not self.airborne:
                 minimum = max(minimum, self.home[2] + self.height)
             self.join_point = (*position[:2], clearance_height(position[:2], goal[:2], minimum))
             self.phase = 'joining'
@@ -119,10 +125,7 @@ class DemoDrone:
         self.return_route.pop(0)
         if self.return_route:
             return
-        if self.returns_to_monitor:
-            self.flight.confirm_position(self.home, yaw=self.home_yaw)
-        else:
-            self.flight.finish_landing(self.home, yaw=self.home_yaw)
+        self.flight.finish_landing(self.home, yaw=self.home_yaw)
         self.phase = 'complete'
 
     def state(self):
@@ -269,12 +272,18 @@ def _track_vehicle(vehicle_id, observer_id, stop, *, on_frame=None, auto_observe
     motion_stop = threading.Event()
     motion_pool = motion = None
     escape_speed_limit = None
+    owns_camera = False
 
     def publish():
         summary['drone_states'] = [drone.state() for drone in drones]
         logger.info('车辆追踪状态', extra={'pursuit_state': dict(summary)})
 
     try:
+        # UE 仅有一个追踪镜头。无画面回调的任务不占用它。
+        if on_frame is not None:
+            owns_camera = _CAMERA_LOCK.acquire(blocking=False)
+            if not owns_camera:
+                raise RuntimeError("追踪相机正在使用，请等待当前追踪结束")
         if vehicle_id is None:
             names = client.call('simListSceneObjects', r'^abnormal_vehicle_[0-9]+$')
             if not names:
@@ -316,6 +325,9 @@ def _track_vehicle(vehicle_id, observer_id, stop, *, on_frame=None, auto_observe
         # 追踪机自定义速度较低时降低前几档，保留逃逸速度下限。
         second_fastest_kmh = sorted((drone.speed for drone in drones), reverse=True)[1] * 3.6
         escape_speed_scale = min(1.0, second_fastest_kmh / 100.0)
+        # 首次发布追踪状态前接管悬停机，立即停止追踪时也能正常返航。
+        if drones[0].airborne:
+            drones[0].activate()
         summary['status'] = 'tracking'
         publish()
         print(json.dumps({'vehicle_id': vehicle_id, 'roles': {d.role: d.name for d in drones}}), flush=True)
@@ -401,7 +413,7 @@ def _track_vehicle(vehicle_id, observer_id, stop, *, on_frame=None, auto_observe
                 except Exception:
                     logger.exception('恢复车辆逃逸速度失败')
             try:
-                if on_frame is not None and summary['position_updates']:
+                if owns_camera and summary['position_updates']:
                     _camera_request(client, session, operation='close')
             except Exception:
                 logger.exception('清理追踪镜头失败')
@@ -418,6 +430,8 @@ def _track_vehicle(vehicle_id, observer_id, stop, *, on_frame=None, auto_observe
             if motion_error is not None and summary['status'] != 'failed':
                 raise motion_error
         finally:
+            if owns_camera:
+                _CAMERA_LOCK.release()
             for _, lock, _ in reversed(selected):
                 lock.release()
             motion_client.close()

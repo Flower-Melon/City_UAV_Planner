@@ -6,7 +6,6 @@ import math
 from pathlib import Path
 import re
 import sys
-import threading
 import time
 
 if not __package__:
@@ -21,7 +20,7 @@ from ..runtime.flight_control import FlightControl, return_after_failure, vehicl
 from ..utils.plan_flight_path import NoPathError, _clear_path, _flight_graph, _positive, _xyz, plan_flight_path
 from ..utils.select_UAV import _reserve_nearest_UAV
 
-_DELIVERY_LOCK = threading.Lock()  # UE 插件只有一个 medkit_01。
+_DELIVERY_LOCK = vehicle_lock("medkit:medkit_01")  # 所有送药进程共用同一个 UE 药箱。
 _HOVER_HEIGHT = 15.0
 _DELIVERY_RADIUS = 5.0
 _POSITION_TOLERANCE = 0.75
@@ -155,7 +154,9 @@ def deliver_medicine(drone_id, person_id, max_height, flight_speed=25.0, *, by_d
     if cap < _HOVER_HEIGHT:
         raise ValueError("最大离地高度不得低于15米")
     if not _DELIVERY_LOCK.acquire(blocking=False):
-        raise RuntimeError("已有药品投递任务，当前插件仅支持一个药箱")
+        logger.info("等待药箱空闲", extra={"delivery_phase": "queued"})
+        _DELIVERY_LOCK.acquire()
+    owns_medkit = True
     try:
         with AirSimClient() as client:
             person = get_person_state(person_id, client=client)
@@ -222,6 +223,10 @@ def deliver_medicine(drone_id, person_id, max_height, flight_speed=25.0, *, by_d
                 delivery.command(f"drop {target[2]:.6f}")
                 logger.info("正在投递药品", extra={"delivery_phase": "delivering"})
                 delivery.wait("delivered", flight, hover, 90.0)
+                # 收绳完成后允许下一架挂箱，当前无人机仍持有自己的飞行锁。
+                attached = False
+                _DELIVERY_LOCK.release()
+                owns_medkit = False
                 logger.info("药品已投递，正在返航", extra={"delivery_phase": "returning"})
                 try:
                     flight.return_home(cap, speed)
@@ -248,7 +253,8 @@ def deliver_medicine(drone_id, person_id, max_height, flight_speed=25.0, *, by_d
             finally:
                 lock.release()
     finally:
-        _DELIVERY_LOCK.release()
+        if owns_medkit:
+            _DELIVERY_LOCK.release()
 
 
 if __name__ == "__main__":

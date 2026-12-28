@@ -22,6 +22,7 @@ from ..runtime.flight_control import FlightControl, return_after_failure, vehicl
 from ..utils.plan_flight_path import _clear_path, _positive, _xyz, plan_flight_path
 from ..utils.select_UAV import _reserve_nearest_UAV
 
+_RESPONSE_LOCK = vehicle_lock("__armed_response__")
 _HOVER_HEIGHT = 12.0
 _TAKEOVER_RADIUS = 20.0
 _TAKEOVER_HEIGHT_TOLERANCE = 6.0
@@ -198,8 +199,7 @@ def respond_armed_person(drone_id, person_id, max_height, flight_speed=25.0, *, 
     cap, speed = _positive(max_height, "最大离地高度"), _positive(flight_speed, "飞行速度")
     if cap < 15.0:
         raise ValueError("最大离地高度不得低于15米")
-    response_lock = vehicle_lock("__armed_response__")
-    if not response_lock.acquire(blocking=False):
+    if not _RESPONSE_LOCK.acquire(blocking=False):
         raise RuntimeError("已有投网处置演示正在执行")
     try:
         with AirSimClient() as client:
@@ -283,7 +283,7 @@ def respond_armed_person(drone_id, person_id, max_height, flight_speed=25.0, *, 
             finally:
                 lock.release()
     finally:
-        response_lock.release()
+        _RESPONSE_LOCK.release()
 
 
 if __name__ == "__main__":

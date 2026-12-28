@@ -887,6 +887,7 @@ async function refreshUavBase() {
 background = new Image(); background.src = './assets/city-map.png'; background.onload = schedule;
 background.onerror = () => { $('loading').textContent = '无法读取城区底图，请保留完整的 Web 文件夹。'; };
 window.liveMap = {
+  replayGeometry() { return {groups, background}; },
   setPursuit,
   setSearchCoverage,
   showSchoolOverview() {

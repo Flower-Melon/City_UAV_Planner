@@ -7,16 +7,17 @@
   <link rel="stylesheet" href="/shared/css/tokens.css?v=20261219-shared">
   <link rel="stylesheet" href="/shared/css/shell.css?v=20261219-shared">
   <link rel="stylesheet" href="./css/styles.css?v=20261219-shared">
-  <link rel="stylesheet" href="./css/mission.css?v=20261222-archive">
+  <link rel="stylesheet" href="./css/mission.css?v=20261228">
   <link rel="stylesheet" href="./css/rail.css?v=20261222-no-coord">
   <script src="/shared/js/splitters.js?v=20261219-shared" defer></script>
   <script src="/shared/js/video-feed.js?v=20261219-shared" defer></script>
-  <script src="./js/map.js?v=20261217-pure" defer></script>
+  <script src="./js/map.js?v=20261228" defer></script>
   <script src="./js/airsim.js?v=20261222-no-coord" defer></script>
   <script src="./js/traffic.js?v=20261201-pursuit-start" defer></script>
-  <script src="./js/briefing.js?v=20261222-direct-confirm" defer></script>
+  <script src="./js/replay.js?v=20261228" defer></script>
+  <script src="./js/briefing.js?v=20261228" defer></script>
   <script src="./js/workspace.js?v=20261219-shared" defer></script>
-  <script src="./js/llm.js?v=20261222-archive" defer></script>
+  <script src="./js/llm.js?v=20261228" defer></script>
   <script src="./js/abnormal.js?v=20261222-fleet-status" defer></script>
 </head>
 <body>
@@ -59,7 +60,7 @@
     <aside id="llm-panel" class="mission-column llm-panel" aria-labelledby="mission-title">
       <header class="mission-heading">
         <h2 id="mission-title" tabindex="-1">巡查助手</h2>
-        <button id="briefing-history-open" type="button" aria-haspopup="dialog" aria-controls="briefing-history-dialog">历史输出</button>
+        <button id="briefing-history-open" type="button" aria-haspopup="dialog" aria-controls="briefing-history-dialog"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5m4-1v5l3 2"/></svg>实验回放</button>
       </header>
       <div class="sidebar-content mission-body">
         <section id="briefing-review-queue" class="briefing-feed briefing-review-queue" aria-labelledby="briefing-review-title" hidden>
@@ -97,7 +98,7 @@
       <div class="mission-composer">
         <section id="llm-next-round" class="llm-next-round" aria-label="开始新一轮" hidden>
           <button id="llm-archive" type="button">归档并开始新一轮</button>
-          <p>本轮记录存入“历史输出”，监控机保持悬停，新一轮接着用。</p>
+          <p>本轮记录存入“实验回放”，仍在悬停的监控机可供下一轮使用。</p>
         </section>
         <section id="llm-scope" class="llm-scope" aria-labelledby="llm-scope-title" hidden>
           <h3 id="llm-scope-title"></h3>
@@ -386,10 +387,32 @@
   </dialog>
   <dialog id="camera-dialog" class="camera-dialog" aria-labelledby="camera-wall-title"></dialog>
   <dialog id="briefing-history-dialog" class="briefing-history-dialog" aria-labelledby="briefing-history-title">
-    <header class="briefing-history-heading"><h2 id="briefing-history-title">助手输出历史</h2><button id="briefing-history-close" type="button" autofocus>关闭</button></header>
+    <header class="briefing-history-heading"><h2 id="briefing-history-title">实验回放</h2><button id="briefing-history-close" type="button" autofocus>返回指挥</button></header>
     <label class="briefing-history-selector" for="briefing-history-session"><span>任务</span><select id="briefing-history-session" disabled></select></label>
     <p id="briefing-history-status" class="briefing-state" role="status" hidden></p>
-    <div id="briefing-history-reports" class="briefing-event-list"></div>
+    <div id="replay" hidden>
+      <div class="replay-controls">
+        <button id="replay-prev" aria-label="上一步">‹</button>
+        <button id="replay-play">播放</button>
+        <button id="replay-next" aria-label="下一步">›</button>
+        <input id="replay-cursor" type="range" min="0" aria-label="回放时间轴">
+        <output id="replay-time"></output>
+        <select id="replay-speed" aria-label="播放速度"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select>
+      </div>
+      <div class="replay-grid">
+        <div class="replay-visual">
+          <canvas id="replay-map" aria-label="巡查街区与无人机拍摄点连线"></canvas>
+          <div id="replay-caption"></div>
+          <a id="replay-photo" target="_blank" rel="noopener" title="查看原图"><img alt="巡查照片"></a>
+        </div>
+        <div class="replay-log">
+          <h3 id="replay-phase"></h3>
+          <div id="replay-zones"></div>
+          <h3>现场通报</h3><div id="replay-events"></div>
+          <h3>助手研判</h3><div id="briefing-history-reports" class="briefing-event-list"></div>
+        </div>
+      </div>
+    </div>
   </dialog>
   <dialog id="abnormal-camera-dialog" class="camera-dialog" aria-label="放大的异常目标实时监控"></dialog>
   <dialog id="llm-image-dialog" class="llm-image-dialog" aria-labelledby="llm-image-title">

@@ -423,10 +423,14 @@
       .filter(action => ['returning', 'recovering'].includes(action.status) ||
         action.status === 'responding' && action.phase === 'returning').map(action => action.drone_id));
     for (const task of mission?.tasks || []) {
-      if (task.monitor?.drone_id) stageRoles.set(task.monitor.drone_id, '监控机');
+      if (task.monitor?.drone_id && ['flying', 'hovering'].includes(task.monitor.status))
+        stageRoles.set(task.monitor.drone_id, '监控机');
       for (const name of [task.drone_id, ...(task.drone_ids || [])]) {
         if (name) stageRoles.set(name, '巡查机');
       }
+    }
+    for (const drone of mission?.traffic?.pursuit?.drone_states || []) {
+      if (drone.phase === 'returning') returningDrones.add(drone.name);
     }
     for (const action of mission?.rescues || []) {
       if (action.drone_id && ['dispatching', 'delivering', 'returning', 'recovering'].includes(action.status))
