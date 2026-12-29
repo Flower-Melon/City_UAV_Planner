@@ -20,6 +20,11 @@ venv/
 /Forest/output/
 /Forest/**/.venv-*/
 
+# Windows 打包产物与临时目录
+/packaging/dist/
+/packaging/inputs/
+/packaging/work/
+
 # JavaScript 依赖
 node_modules/
 
