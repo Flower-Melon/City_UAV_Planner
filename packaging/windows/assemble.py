@@ -1,7 +1,7 @@
 """Assemble Windows setup payloads from tested simulation previews."""
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
-import sys, os, shutil, subprocess, hashlib, re
+import sys, os, shutil, subprocess, hashlib, re, tempfile, contextlib
 BASE=Path(__file__).resolve().parents[1]
 ROOT=BASE.parent
 WORK=BASE/"work/release1"
@@ -9,20 +9,48 @@ STAGE=WORK/"payload"
 DIST=BASE/"dist/UAV_Planner_Setup"
 DIST.mkdir(parents=True,exist_ok=True)
 
+@contextlib.contextmanager
+def prepared(name, entries):
+    entries=list(entries)
+    if not entries:
+        raise ValueError(f"{name}: empty payload")
+    for src, rel in entries:
+        if src.is_symlink() or not src.is_file() or any(x in rel.parts for x in (".env","Saved","output")):
+            raise ValueError(f"Invalid input: {src}")
+    with tempfile.NamedTemporaryFile(dir=DIST,delete=False) as f:
+        temp=Path(f.name)
+    try:
+        with ZipFile(temp,"w",compression=ZIP_DEFLATED,compresslevel=2) as z:
+            for src,rel in entries:
+                z.write(src,rel,compress_type=ZIP_STORED if src.suffix==".pak" else ZIP_DEFLATED)
+        with ZipFile(temp) as z:
+            if len(z.infolist())!=len(entries) or z.testzip() is not None:
+                raise ValueError(f"{name}: archive verification failed")
+        yield temp
+    finally:
+        temp.unlink(missing_ok=True)
+
 def archive(name, entries):
-    with ZipFile(DIST/(name+".zip"), "w", compression=ZIP_DEFLATED,compresslevel=2) as z:
-        for src, rel in entries:
-            if src.is_symlink() or ".env" in rel.parts or "Saved" in rel.parts or "output" in rel.parts:
-                raise ValueError(rel)
-            z.write(src,rel,compress_type=ZIP_STORED if src.suffix==".pak" else ZIP_DEFLATED)
-    print(name,(DIST/(name+".zip")).stat().st_size,flush=True)
+    with prepared(name,entries) as temp:
+        temp.replace(DIST/(name+".zip"))
 
 def scenes():
-    for name in ["City","Forest"]:
-        folder=BASE/"dist"/(name+"Preview")
-        native=Path("D:/workspace")/("C" if name=="City" else "UAVPreview01")/"Binaries/Win64"
-        archive(name,((native/p.name if p.suffix==".exe" and p.parent.name=="Win64" else p,Path("sim")/name/p.relative_to(folder)) for p in folder.rglob("*")
-            if p.is_file() and p.parent!=folder and "Saved" not in p.parts or p==folder/"settings.json"))
+    with contextlib.ExitStack() as stack:
+        staged={}
+        for name,default in [("City","D:/workspace/C"),("Forest","D:/workspace/UAVPreview01")]:
+            folder=BASE/"dist"/(name+"Preview")
+            native=Path(os.environ.get("UAV_"+name.upper()+"_BUILD",default))/"Binaries/Win64"
+            files=[p for p in folder.rglob("*") if p.is_file() and
+                   (p.parent!=folder or p.name=="settings.json") and "Saved" not in p.parts]
+            if folder/"settings.json" not in files or not any(p.suffix==".pak" for p in files):
+                raise ValueError(f"Incomplete scene: {folder}")
+            binaries=[p for p in files if p.suffix==".exe" and p.parent.name=="Win64"]
+            if not binaries:
+                raise ValueError(f"No Win64 executable in {folder}")
+            entries=[(native/p.name if p in binaries else p,Path("sim")/name/p.relative_to(folder)) for p in files]
+            staged[name]=stack.enter_context(prepared(name,entries))
+        for name,temp in staged.items():
+            temp.replace(DIST/(name+".zip"))
 
 def app():
     appdir=STAGE/"app"

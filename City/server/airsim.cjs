@@ -20,6 +20,10 @@ function send(response, status, value) {
 module.exports = class AirsimController {
   constructor({root, spawnProcess = spawn}) {
     this.root = root;
+    this.fleet = process.env.PLANNER_ROOT
+      ? Object.keys(JSON.parse(require('node:fs').readFileSync(
+          path.join(process.env.PLANNER_ROOT, 'sim/City/settings.json'), 'utf8').replace(/^\uFEFF/, '')).Vehicles)
+      : Array.from({length: 10}, (_, i) => 'UAV_' + String(i + 1).padStart(2, '0'));
     this.spawnProcess = spawnProcess;
     this.python = new PythonRuntime({root, spawnProcess});
     this.baseRequest = null;
@@ -236,7 +240,7 @@ module.exports = class AirsimController {
     const freshFrame = [...this.frames.values()].some(frame => now - frame.updated_at < 2500);
     const connected = (this.state.connected && now - this.state.updated_at < 2500) || freshFrame;
     const drones = this.state.drones.length ? this.state.drones :
-      Array.from({length: 5}, (_, i) => ({name: `UAV_${String(i + 1).padStart(2, '0')}`}));
+      this.fleet.map(name => ({name}));
     return {...this.state, connected, drones: drones.map(drone => {
       const frame = this.frames.get(drone.name);
       return {...drone, position_m: now - (drone.updated_at || 0) < 1500 ? drone.position_m : null,

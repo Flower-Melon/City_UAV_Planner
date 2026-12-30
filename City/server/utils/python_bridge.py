@@ -56,7 +56,7 @@ def set_backend(backend):
         raise ValueError("启动环境中的 LLM_BACKEND 正在覆盖配置，请先移除该环境变量再切换。")
     settings = read_settings()
     if backend == "openai" and not settings.get("OPENAI_API_KEY", "").strip():
-        raise ValueError("请先在仓库根目录的 .env 填写 OPENAI_API_KEY，再切换云端模型。")
+        raise ValueError("请在桌面模型设置中填写 API Key。" if os.getenv("PLANNER_ROOT") else "请先在仓库根目录的 .env 填写 OPENAI_API_KEY，再切换云端模型。")
     prefix = "OLLAMA" if backend == "ollama" else "OPENAI"
     if f"{prefix}_MODEL" in settings and not settings[f"{prefix}_MODEL"].strip():
         raise ValueError(f"{prefix}_MODEL 不能为空")

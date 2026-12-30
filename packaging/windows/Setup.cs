@@ -169,20 +169,113 @@ class Setup : Form {
         return full;
     }
 
+    static string InstalledDir() {
+        using (var key = Registry.CurrentUser.OpenSubKey(Key)) {
+            var prev = key == null ? null : key.GetValue("InstallLocation") as string;
+            if (!string.IsNullOrEmpty(prev) && File.Exists(Path.Combine(prev, "UAV_Planner.exe")))
+                return Path.GetFullPath(prev).TrimEnd('\\');
+        }
+        return null;
+    }
+
+    static bool IsInstallation(string dir) {
+        if (!Directory.Exists(dir)) return false;
+        return new[] { "UAV_Planner.exe", "Uninstall.exe", "node.exe", @"app\service.cjs" }
+            .All(name => File.Exists(Path.Combine(dir, name)));
+    }
+
     static string DefaultInstallDir() {
+        var prev = InstalledDir();
+        if (prev != null) return prev;
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "UAV_Planner");
     }
 
+    // Only descend through the known parent directories. Never traverse user history.
+    static void CheckHistoryOnly(string root, string relative) {
+        string dir = Path.Combine(root, relative);
+        if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("安装目录不能包含重定向链接。");
+        if (relative == @"app\City\output" || relative == @"app\Forest\output") return;
+        foreach (string entry in Directory.EnumerateFileSystemEntries(dir)) {
+            string child = Path.Combine(relative, Path.GetFileName(entry));
+            if (!Directory.Exists(entry) || !(child == "app" || child == @"app\City" ||
+                child == @"app\Forest" || child == @"app\City\output" || child == @"app\Forest\output"))
+                throw new IOException("请选择已有的 UAV Planner 安装目录或空目录。");
+            CheckHistoryOnly(root, child);
+        }
+    }
+
+    static void CheckFolder(string dir, string root, HashSet<string> checkedDirs) {
+        if (!checkedDirs.Add(dir)) return;
+        if (!dir.Equals(root, StringComparison.OrdinalIgnoreCase))
+            CheckFolder(Path.GetDirectoryName(dir), root, checkedDirs);
+        Directory.CreateDirectory(dir);
+        if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("安装目录不能包含重定向链接。");
+    }
+
+    static void Publish(string tmp, string dest, bool upgrade) {
+        if (!Directory.Exists(dest)) { Directory.Move(tmp, dest); return; }
+        if (!upgrade) CheckHistoryOnly(dest, "");
+        // Only touch package paths. Keep the originals until every move succeeds.
+        string backup = tmp + ".old";
+        var checkedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var moved = new Stack<string>();
+        var saved = new Stack<string>();
+        if (upgrade) Directory.CreateDirectory(backup);
+        try {
+            foreach (string file in Directory.EnumerateFiles(tmp, "*", SearchOption.AllDirectories)) {
+                string relative = file.Substring(tmp.Length + 1);
+                string target = PathIn(dest, relative);
+                CheckFolder(Path.GetDirectoryName(target), dest, checkedDirs);
+                if (upgrade && File.Exists(target)) {
+                    if ((File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("安装文件不能是重定向链接。");
+                    string old = PathIn(backup, relative);
+                    Directory.CreateDirectory(Path.GetDirectoryName(old));
+                    File.Move(target, old);
+                    saved.Push(relative);
+                }
+                File.Move(file, target);
+                moved.Push(target);
+            }
+        } catch (Exception error) {
+            bool failed = false;
+            foreach (string target in moved) {
+                try { File.Delete(target); } catch { failed = true; }
+            }
+            foreach (string relative in saved) {
+                try { File.Move(PathIn(backup, relative), PathIn(dest, relative)); } catch { failed = true; }
+            }
+            if (failed) throw new IOException("回滚未完成，请检查 " + backup, error);
+            ClearEmpty(backup);
+            throw;
+        }
+        ClearEmpty(tmp);
+        if (upgrade) {
+            foreach (string relative in saved) {
+                string old = PathIn(backup, relative);
+                File.SetAttributes(old, FileAttributes.Normal);
+                File.Delete(old);
+            }
+            ClearEmpty(backup);
+        }
+    }
+
     static void Install(string dest, Action<int, string> report) {
+        bool first;
+        using (var guard = new Mutex(false, @"Local\UAVPlannerDesktop01", out first)) {
+            if (!first) throw new IOException("请先退出 UAV Planner 和其他安装程序，再重试。");
+            InstallFiles(dest, report);
+        }
+    }
+
+    static void InstallFiles(string dest, Action<int, string> report) {
         dest = Path.GetFullPath(dest).TrimEnd('\\');
         if (dest.Length > 117 || dest.Length < 4) throw new Exception("请选择较短的安装路径。");
         if (File.Exists(dest)) throw new Exception("目标路径已存在同名文件，请选择其他目录。");
-        bool emptyExisting = false;
-        if (Directory.Exists(dest)) {
-            if ((File.GetAttributes(dest) & FileAttributes.ReparsePoint) != 0 || Directory.EnumerateFileSystemEntries(dest).Any())
-                throw new Exception("目标目录不为空。请选择空目录或新目录，或先卸载旧版。");
-            emptyExisting = true;
-        }
+        bool upgrade = IsInstallation(dest);
+        if (Directory.Exists(dest) && !upgrade) CheckHistoryOnly(dest, "");
         if (new DriveInfo(Path.GetPathRoot(dest)).AvailableFreeSpace < total + 1073741824L) throw new Exception("请至少预留 11 GiB 可用空间。");
         string tmp = dest + ".tmp-" + Guid.NewGuid().ToString("N").Substring(0, 8);
         var wanted = new HashSet<string>(files, StringComparer.OrdinalIgnoreCase);
@@ -225,8 +318,8 @@ class Setup : Form {
             }
             if (wanted.Count != 0 || done != total) throw new IOException("安装包内容不完整");
             File.Copy(self, Path.Combine(tmp, "Uninstall.exe"));
-            if (emptyExisting && Directory.Exists(dest)) Directory.Delete(dest);
-            Directory.Move(tmp, dest);
+            if (upgrade) report(100, "正在覆盖旧版，请勿关闭安装程序");
+            Publish(tmp, dest, upgrade);
         } catch {
             foreach (var file in written) try { File.Delete(file); } catch {}
             try { File.Delete(Path.Combine(tmp, "Uninstall.exe")); } catch {}
@@ -304,7 +397,6 @@ class Setup : Form {
     TextBox folder;
     DarkBtn start, browse;
     Label status;
-    CheckBox prereq;
     DarkProgress progress;
     bool running, done;
 
@@ -321,7 +413,7 @@ class Setup : Form {
         using (var g = CreateGraphics()) scale = g.DpiX / 96f;
         Text = "安装 UAV Planner";
         Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
-        ClientSize = new Size(S(640), S(388));
+        ClientSize = new Size(S(640), S(348));
         MaximizeBox = false;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterScreen;
@@ -361,29 +453,27 @@ class Setup : Form {
             }
         };
 
-        prereq = new CheckBox {
-            Text = "安装 UE4 运行库（首次使用建议勾选，可能需要管理员确认）",
-            Bounds = new Rectangle(S(30), S(176), S(580), S(28)),
-            Checked = true, BackColor = SetupUi.Bg0, ForeColor = SetupUi.Text2
-        };
-
-        progress = new DarkProgress { Bounds = new Rectangle(S(28), S(226), S(584), S(12)) };
+        progress = new DarkProgress { Bounds = new Rectangle(S(28), S(186), S(584), S(12)) };
 
         status = new Label {
             Text = "请将安装程序和 4 个 ZIP 数据文件保存在同一目录。",
-            Bounds = new Rectangle(S(28), S(252), S(584), S(52)),
+            Bounds = new Rectangle(S(28), S(212), S(584), S(52)),
             BackColor = SetupUi.Bg0, ForeColor = SetupUi.Text2
         };
 
         start = new DarkBtn {
-            Text = "开始安装", Bounds = new Rectangle(S(448), S(318), S(164), S(44)), Radius = S(8),
+            Text = "开始安装", Bounds = new Rectangle(S(448), S(278), S(164), S(44)), Radius = S(8),
             FillColor = SetupUi.Accent, HoverColor = SetupUi.AccentHover,
             BorderColor = SetupUi.Accent, HoverBorder = SetupUi.AccentHover,
             TextColor = SetupUi.AccentInk, Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold, GraphicsUnit.Point)
         };
         start.Click += Begin;
 
-        Controls.AddRange(new Control[] { folderWrap, browse, prereq, progress, status, start });
+        Controls.AddRange(new Control[] { folderWrap, browse, progress, status, start });
+        start.Text = IsInstallation(folder.Text) ? "覆盖安装" : "开始安装";
+        folder.TextChanged += delegate {
+            if (!running && !done) start.Text = IsInstallation(folder.Text) ? "覆盖安装" : "开始安装";
+        };
         FormClosing += delegate(object s, FormClosingEventArgs e) { e.Cancel = running; };
     }
 
@@ -418,16 +508,15 @@ class Setup : Form {
         } catch { MessageBox.Show("安装路径格式无效，请重新选择。"); return; }
         folder.Text = dir;
         if (done) { Process.Start(Path.Combine(dir, "UAV_Planner.exe")); Close(); return; }
-        bool extra = prereq.Checked;
-        running = true; folder.ReadOnly = true; browse.Enabled = start.Enabled = prereq.Enabled = false;
+        bool extra = !IsInstallation(dir);
+        running = true; folder.ReadOnly = true; browse.Enabled = start.Enabled = false;
         ThreadPool.QueueUserWorkItem(delegate {
             bool installed = false;
             string result = "安装完成。双击桌面快捷方式即可启动。";
             try {
-                using (var key = Registry.CurrentUser.OpenSubKey(Key)) {
-                    var prev = key != null ? key.GetValue("InstallLocation") as string : null;
-                    if (!string.IsNullOrEmpty(prev) && File.Exists(Path.Combine(prev, "UAV_Planner.exe"))) throw new Exception("已安装 UAV Planner，请先卸载旧版。");
-                }
+                var prev = InstalledDir();
+                if (prev != null && !dir.Equals(prev, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("请选用原目录覆盖安装：" + prev);
                 Install(dir, UpdateStatus); installed = true;
                 Register(dir);
                 if (extra) {
@@ -448,7 +537,7 @@ class Setup : Form {
             } catch (Exception e) { result = (installed ? "文件已安装，系统集成未全部完成。" : "安装失败。") + e.Message; }
             BeginInvoke((Action)delegate {
                 running = false; done = installed; status.Text = result; start.Enabled = true; start.Text = done ? "启动软件" : "重新安装";
-                if (!done) { folder.ReadOnly = false; browse.Enabled = prereq.Enabled = true; }
+                if (!done) { folder.ReadOnly = false; browse.Enabled = true; }
             });
         });
     }

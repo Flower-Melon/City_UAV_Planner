@@ -1918,7 +1918,7 @@ module.exports = class Missions {
     this.history.unshift(this.summary(m));
     this.observer.close();
   }
-  async reset() {
+  async reset(reservation) {
     if (this.resetPromise) return this.resetPromise;
     this.resetting = true;
     this.resetPromise = (async () => {
@@ -1941,7 +1941,18 @@ module.exports = class Missions {
       }
       this.overviewBuffers?.clear();
       let airsimReset = false;
-      if (this.sim?.state?.connected) {
+      if (reservation) {
+        await reservation.restart(() => {
+          this.sim.child?.kill();
+          this.sim.state = {connected: false, drones: []};
+          if (this.fires) {
+            this.fires.items.clear();
+            this.fires.counter = 0;
+            this.fires.syncedSession = null;
+          }
+        });
+        airsimReset = true;
+      } else if (this.sim?.state?.connected) {
         const res = await this.sim.request('reset', {}, 30000);
         if (res?.reset !== true) throw Error('无人机复位未确认，请重试');
         airsimReset = true;

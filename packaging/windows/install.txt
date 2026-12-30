@@ -1,0 +1,10 @@
+UAV Planner · Windows x64
+
+请将 UAV_Planner_Setup.exe、Planner.zip、Python.zip、City.zip 和 Forest.zip 放在同一目录。
+目标磁盘建议预留至少 11 GiB。双击 UAV_Planner_Setup.exe，选择较短的本地安装路径。
+安装后从桌面或开始菜单启动 UAV Planner。
+
+在顶部选择城市巡查或森林救火，再点击打开仿真场景，等待机队连接完成。
+切换仿真会关闭当前场景，请先保存任务结果。复位会重启当前场景。
+在线规划请在模型设置中填写接口、模型和 API Key。切换服务商时请重新填写密钥。
+使用默认浏览器时，请关闭 UAV Planner 控制窗口以退出后台服务。

@@ -33,6 +33,7 @@ const scenes = {
 
 let sim = null, active = '', busy = false, quitting = false, urls = null, city = null, forest = null;
 let configRev = 1;
+let fleetReady = false;
 
 const send = (type, message) => console.log('@' + type + ' ' + message);
 
@@ -86,6 +87,7 @@ async function stopSim() {
   const old = sim;
   sim = null;
   active = '';
+  fleetReady = false;
   if (old && old.exitCode === null && !old.signalCode) {
     await new Promise(resolve => {
       old.once('exit', resolve);
@@ -98,45 +100,80 @@ async function stopSim() {
 async function launch(name) {
   if (!Object.hasOwn(scenes, name) || quitting) throw Error('场景不可用');
   if (busy) throw Error('仿真正在启动中，请稍候');
-  if (name === active && sim && sim.exitCode === null) return {alreadyRunning: true, simActive: active};
+  if (name === active && sim && sim.exitCode === null) {
+    busy = true;
+    try {
+      fleetReady = false;
+      await waitForFleet(name, fleetNames(name), sim);
+      fleetReady = true;
+      return {alreadyRunning: true, simActive: active};
+    } finally { busy = false; }
+  }
   busy = true;
-  try {
-    const {project, port, video} = scenes[name];
-    const dir = path.join(root, 'sim', name);
-    const file = path.join(dir, project, 'Binaries', 'Win64', project + '.exe');
-    const settings = path.join(dir, 'settings.json');
-    fs.accessSync(file);
-    fs.accessSync(settings);
-    await stopSim();
+  try { return await startScene(name, false); }
+  finally { busy = false; }
+}
+
+async function startScene(name, reset, onStarted) {
+  const {project, port, video} = scenes[name];
+  const dir = path.join(root, 'sim', name);
+  const file = path.join(dir, project, 'Binaries', 'Win64', project + '.exe');
+  const settings = path.join(dir, 'settings.json');
+  fs.accessSync(file);
+  fs.accessSync(settings);
+  const names = fleetNames(name);
+  if (!reset) {
+    // Each scene uses distinct ports. Check before touching the current process.
     await free(port);
     await free(video);
-    if (quitting) return {alreadyRunning: false, simActive: ''};
-    const env = {...process.env};
-    delete env.OPENAI_API_KEY;
-    const proc = spawn(file, ['-settings="' + settings + '"', '-windowed', '-ResX=1440', '-ResY=810'], {
-      cwd: path.dirname(file),
-      stdio: 'ignore',
-      env,
-      windowsVerbatimArguments: true,
-      argv0: '"' + file + '"'
-    });
-    await new Promise((resolve, reject) => {
-      proc.once('spawn', resolve);
-      proc.once('error', reject);
-    });
-    sim = proc;
-    active = name;
-    send('SCENE', name);
-    proc.once('exit', code => {
-      if (sim !== proc) return;
-      sim = null;
-      active = '';
-      send('CLOSED', String(code));
-    });
-    return {alreadyRunning: false, simActive: name};
-  } finally {
-    busy = false;
+  } else {
+    await stopSim();
+    const deadline = Date.now() + 8000;
+    for (;;) {
+      try { await free(port); await free(video); break; }
+      catch (err) {
+        if (Date.now() >= deadline) throw err;
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    }
+    cleanRuntimeSaved(name);
   }
+  if (quitting) return {alreadyRunning: false, simActive: ''};
+  const env = {...process.env};
+  delete env.OPENAI_API_KEY;
+  const frameLimit = name === 'City' ? ['-ExecCmds="t.MaxFPS 45"'] : [];
+  const proc = spawn(file, [...frameLimit, '-settings="' + settings + '"', '-windowed', '-ResX=1440', '-ResY=810'], {
+    cwd: path.dirname(file),
+    stdio: 'ignore',
+    env,
+    windowsVerbatimArguments: true,
+    argv0: '"' + file + '"'
+  });
+  await new Promise((resolve, reject) => {
+    proc.once('spawn', resolve);
+    proc.once('error', reject);
+  });
+  // Spawn errors leave the previous scene running. Avoid simultaneous rendering.
+  if (!reset && sim) await stopSim();
+  if (quitting || proc.exitCode !== null) {
+    if (proc.exitCode === null) proc.kill();
+    throw Error('仿真进程在启动期间退出');
+  }
+  sim = proc;
+  active = name;
+  send('SCENE', name);
+  proc.once('exit', code => {
+    if (sim !== proc) return;
+    sim = null;
+    active = '';
+    fleetReady = false;
+    send('CLOSED', String(code));
+  });
+  await waitPortOpen(port, 90000);
+  await onStarted?.();
+  await waitForFleet(name, names, proc);
+  fleetReady = true;
+  return {alreadyRunning: false, simActive: name};
 }
 
 function sendJson(res, status, data) {
@@ -200,26 +237,52 @@ function cleanRuntimeSaved(name) {
   }
 }
 
-global.desktopResetSim = async name => {
-  if (!Object.hasOwn(scenes, name) || quitting) throw Error('场景不可用');
-  while (busy) await new Promise(r => setTimeout(r, 200));
-  await stopSim();
-  // Give OS a moment to release AirSim TCP sockets before relaunching
-  const portDeadline = Date.now() + 8000;
-  while (Date.now() < portDeadline) {
+function fleetNames(name) {
+  const settings = path.join(root, 'sim', name, 'settings.json');
+  const {port} = scenes[name];
+  const config = JSON.parse(fs.readFileSync(settings, 'utf8').replace(/^\uFEFF/, ''));
+  const names = Object.keys(config.Vehicles || {});
+  if (names.length !== scenes[name].count || config.ApiServerPort !== port)
+    throw Error('场景机队或端口配置不正确');
+  return names;
+}
+
+async function waitForFleet(name, names, proc) {
+  const endpoint = new URL('/api/airsim/state?capture=false', urls[name]);
+  const deadline = Date.now() + 45000;
+  // Ignore frames and cached state from the previous process.
+  const freshAfter = Date.now() + 2600;
+  while (Date.now() < deadline) {
+    if (quitting || sim !== proc || proc.exitCode !== null) throw Error('仿真进程已退出');
+    let state;
     try {
-      await free(scenes[name].port);
-      await free(scenes[name].video);
-      break;
-    } catch {
-      await new Promise(r => setTimeout(r, 250));
-    }
+      const response = await fetch(endpoint, {signal: AbortSignal.timeout(2000)});
+      if (response.ok) state = await response.json();
+    } catch { /* bridge may still be starting */ }
+    if (Date.now() >= freshAfter && sim === proc && state?.connected &&
+        Array.isArray(state.drones) && names.every(id => state.drones.some(d =>
+          d.name === id && Array.isArray(d.position_m) && d.position_m.length >= 3 &&
+          d.position_m.slice(0, 3).every(Number.isFinite)))) return;
+    await new Promise(resolve => setTimeout(resolve, 400));
   }
-  cleanRuntimeSaved(name);
-  await launch(name);
-  await waitPortOpen(scenes[name].port, 45000);
-  await new Promise(r => setTimeout(r, 1500));
-  return {reset: true, restarted: true};
+  throw Error('机队连接超时，未确认全部 ' + names.length + ' 架无人机的位置，请检查仿真后重试');
+}
+
+// Reserve before the mission controller cancels any work. Keep the lock
+// through bridge reconnection and release it even on a controller error.
+global.desktopReserveReset = name => {
+  if (busy || quitting) throw Error('仿真正在切换或复位，请稍后重试');
+  if (!sim || active !== name) throw Error('请先启动当前页面对应的仿真场景');
+  const original = sim;
+  busy = true;
+  let released = false;
+  return {
+    async restart(onStarted) {
+      if (released || sim !== original || quitting) throw Error('场景状态已改变，请重试');
+      await startScene(name, true, onStarted);
+    },
+    release() { if (!released) busy = false; released = true; }
+  };
 };
 
 global.desktopApi = async (req, res, url) => {
@@ -232,6 +295,7 @@ global.desktopApi = async (req, res, url) => {
       scene: pageScene,
       simActive: active,
       simBusy: busy,
+      fleetReady,
       config: currentConfigView()
     });
     return;
@@ -269,7 +333,17 @@ global.desktopApi = async (req, res, url) => {
         sendJson(res, 400, {ok: false, error: '规划模型不能为空。'});
         return;
       }
-      const finalKey = rawKey || String(process.env.OPENAI_API_KEY || '').trim();
+      if (parsed.username || parsed.password || [rawKey, baseUrl, model, visionModel].some(v => /[\r\n]/.test(v))) {
+        return sendJson(res, 400, {ok: false, error: '配置不能包含换行或内嵌登录凭据'});
+      }
+      const clear = body.clearKey === true;
+      const prior = String(process.env.OPENAI_API_KEY || '').trim();
+      let sameOrigin = false;
+      try { sameOrigin = parsed.origin === new URL(currentConfigView().baseUrl).origin; } catch {}
+      if (!sameOrigin && prior && !rawKey && !clear) {
+        return sendJson(res, 400, {ok: false, error: '更换服务时请填写新 API Key，或选择清除已保存的密钥'});
+      }
+      const finalKey = clear ? '' : rawKey || (sameOrigin ? prior : '');
       const visionApi = inferVisionApi(baseUrl);
       persistConfig({apiKey: finalKey, baseUrl, model, visionModel});
       process.env.OPENAI_API_KEY = finalKey;

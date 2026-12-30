@@ -245,8 +245,13 @@ async function handle(req, res) {
           json(res, 409, { error: '正在同步场景，请稍候再复位' });
           return;
         }
-        sceneCamera.stopStream();
-        json(res, 200, await missions.reset());
+        let reservation;
+        try { reservation = global.desktopReserveReset?.('Forest'); }
+        catch (err) { json(res, 409, {error: err.message}); return; }
+        try {
+          sceneCamera.stopStream();
+          json(res, 200, await missions.reset(reservation));
+        } finally { reservation?.release(); }
         return;
       }
     }

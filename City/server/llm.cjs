@@ -321,6 +321,7 @@ class MissionExecutor {
   }
 
   missionOutcome() {
+    if (this.cancelledByUser) return 'stopped';
     // 失败后已重新派机的旧记录不再计入结果。
     return this.mission.error_type || this.mission.tasks.some(task => task.status !== 'completed') ||
       this.mission.rescues.some(rescue => !rescue.superseded && rescue.status !== 'delivered') ||
@@ -456,6 +457,12 @@ class MissionExecutor {
       if (!joint && monitorError)
         Object.assign(first, {status: 'failed', error_type: monitorError.errorType || monitorError.name,
           error: '高空监控失败：' + monitorError.message});
+      if (this.cancelledByUser) for (const task of tasks) {
+        if (task.status === 'completed') continue;
+        task.status = 'stopped';
+        task.error = '用户开始新任务，巡查已停止。';
+        this.writeTaskRecord(task);
+      }
       if (!joint && first.status === 'analyzing') first.status = 'completed';
       for (const task of tasks) if (task.vision.status === 'queued') task.vision.status = 'skipped';
       this.changed();
@@ -1368,7 +1375,7 @@ class LlmController {
     } finally { this.archiving = false; }
   }
 
-  beginReset() {
+  beginReset(reservation) {
     if (this.resetPromise) return this.resetPromise;
     this.resetting = true;
     this.resetError = null;
@@ -1379,6 +1386,7 @@ class LlmController {
     this.pendingPlan = null;
     this.briefing.stage('resetting', '任务结束，正在复位机队');
     const previous = this.executor;
+    previous.cancelledByUser = true;
     previous.close();
     this.resetPromise = (async () => {
       try {
@@ -1386,11 +1394,15 @@ class LlmController {
         if (previous.runPromise) await previous.runPromise;
         await previous.waitForPersonActions();
         if (this.closed) return;
-        const result = await this.runtime.request('reset', {}, {channel: 'reset', timeoutMs: 120000});
-        if (result?.reset !== true) throw Error('无人机复位未确认，请重试。');
+        if (reservation) {
+          await reservation.restart(() => this.restartMonitor());
+        } else {
+          const result = await this.runtime.request('reset', {}, {channel: 'reset', timeoutMs: 120000});
+          if (result?.reset !== true) throw Error('无人机复位未确认，请重试。');
+        }
         await this.runtime.terminateAll();
         if (this.closed) return;
-        await this.restartMonitor();
+        if (!reservation) await this.restartMonitor();
         this.executor = this.makeExecutor(previous.root, this.executionTimeoutMs);
         this.plan = null;
         this.resetCompleted = true;
@@ -1401,6 +1413,7 @@ class LlmController {
         this.briefing.stage('reset_failed', '复位未确认', '请检查任务栏复位状态。');
       } finally {
         this.resetting = false;
+        reservation?.release();
         this.resetPromise = null;
       }
     })();
@@ -1722,7 +1735,17 @@ class LlmController {
     request.resume();
     if (this.closed) { send(response, 503, {error: '执行服务已停止。'}); return; }
     if (this.switchingBackend) { send(response, 409, {error: '正在切换模型，请稍候。'}); return; }
-    void this.beginReset();
+    if (!this.resetPromise) {
+      let reservation;
+      try {
+        reservation = global.desktopReserveReset?.('City');
+        void this.beginReset(reservation);
+      } catch (err) {
+        reservation?.release();
+        send(response, 409, {error: err.message});
+        return;
+      }
+    }
     send(response, 202, this.snapshot());
   }
 

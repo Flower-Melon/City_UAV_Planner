@@ -190,8 +190,19 @@ static class Planner {
                     }
                     browser.Dispose();
                 } else {
-                    // Fallback when Edge is unavailable: stay alive until Node service terminates.
-                    service.WaitForExit();
+                    using (var window = new Form { Text = "UAV Planner", Width = 410, Height = 155,
+                        StartPosition = FormStartPosition.CenterScreen }) {
+                        window.Controls.Add(new Label { Text = "操作平台已在默认浏览器打开。关闭此窗口将退出仿真和后台服务。",
+                            Dock = DockStyle.Fill, Padding = new Padding(12) });
+                        var stop = new Button { Text = "退出 UAV Planner", Dock = DockStyle.Bottom, Height = 36 };
+                        stop.Click += delegate { window.Close(); };
+                        window.Controls.Add(stop);
+                        using (var timer = new System.Windows.Forms.Timer { Interval = 500 }) {
+                            timer.Tick += delegate { if (service.HasExited) window.Close(); };
+                            timer.Start();
+                            Application.Run(window);
+                        }
+                    }
                 }
                 return 0;
             } catch (Exception ex) {

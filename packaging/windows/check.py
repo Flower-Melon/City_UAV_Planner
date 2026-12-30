@@ -14,7 +14,7 @@ try:
     proc.stdin.write('Forest\n');proc.stdin.flush()
     for port,size in [(8775,5),(8765,10)]:
         base=f'http://127.0.0.1:{port}'
-        for k in range(125):
+        for k in range(150):
             time.sleep(1)
             assert proc.poll() is None
             try:
@@ -23,10 +23,11 @@ try:
                 if k%10==0:print(e,flush=True)
                 continue
             if k%10==0:print('state',port,str(s)[:215],flush=True)
-            if s['connected'] and len(s['drones'])==size and (port==8775 or all(d.get("position_m") for d in s['drones'])):break
+            if json.loads(get(base+'/desktop/status')).get('fleetReady') and s['connected'] and len(s['drones'])==size and (port==8775 or all(d.get("position_m") for d in s['drones'])):break
         else:raise RuntimeError(port)
         assert b'desktop.js' in get(base+'/')
-        assert b'desktop/switch' in get(base+'/shared/js/desktop.js')
+        assert b'/desktop/sim/launch' in get(base+'/shared/js/desktop.js')
+        assert json.loads(get(base+'/desktop/status'))['simActive']==('Forest' if port==8775 else 'City')
         print('OK',port,len(s['drones']),flush=True)
         time.sleep(3)
         if port==8775:
@@ -38,7 +39,9 @@ try:
                 assert not state['failures'] and len(state['items'])==len(items)
         else:print("positions",s['drones'][0]['position_m'],flush=True)
         if port==8775:
-            print(get(base+'/desktop/switch',method="POST",headers={"Origin":base,"X-UAV-Desktop":"1"}),flush=True)
+            target='http://127.0.0.1:8765'
+            req=http.Request(target+'/desktop/sim/launch',method='POST',headers={'Origin':target,'X-UAV-Desktop':'1'})
+            with http.urlopen(req,timeout=155) as r:assert json.load(r)['simActive']=='City'
 finally:
     if proc.poll() is None:
         proc.stdin.write('quit\n');proc.stdin.flush()

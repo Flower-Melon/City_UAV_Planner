@@ -112,6 +112,7 @@
     <form class="dm-body" method="dialog">
       <div class="dm-field">
         <label for="dm-key">API Key</label>
+        <label><input type="checkbox" id="dm-clear" style="width:auto;height:auto"> 清除已保存的密钥</label>
         <input id="dm-key" type="password" autocomplete="off" placeholder="填写在线模型 API Key" />
       </div>
       <div class="dm-field">
@@ -137,6 +138,11 @@
   document.body.appendChild(dialog);
 
   const keyInput = dialog.querySelector('#dm-key');
+  const clearKey = dialog.querySelector('#dm-clear');
+  clearKey.onchange = () => {
+    keyInput.disabled = clearKey.checked;
+    if (clearKey.checked) keyInput.value = '';
+  };
   const urlInput = dialog.querySelector('#dm-url');
   const modelInput = dialog.querySelector('#dm-model');
   const visionInput = dialog.querySelector('#dm-vision');
@@ -147,16 +153,33 @@
   dialog.querySelector('.dm-cancel').addEventListener('click', () => dialog.close());
 
   let lastStatus = null;
+  const resetButton = document.getElementById(isCity ? 'llm-new-task' : 'reset-all');
+  resetButton?.addEventListener('click', event => {
+    if (!lastStatus || lastStatus.simBusy || lastStatus.simActive !== currentScene) {
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      alert('请先启动本页仿真并等待机队就绪。');
+      void refreshStatus();
+    }
+  }, true);
 
   function renderStatus(data) {
     lastStatus = data;
     const runningHere = data.simActive === currentScene;
     const busy = Boolean(data.simBusy);
     simBtn.disabled = busy;
+    if (resetButton) {
+      resetButton.inert = busy || !runningHere;
+      resetButton.style.opacity = resetButton.inert ? '0.5' : '';
+      resetButton.title = resetButton.inert ? '请先启动本页仿真并等待机队就绪' : '';
+    }
     simBtn.dataset.running = String(runningHere);
     if (busy) {
       simDot.dataset.state = 'busy';
       simLabel.textContent = '正在启动仿真…';
+    } else if (runningHere && !data.fleetReady) {
+      simDot.dataset.state = 'warn';
+      simLabel.textContent = '重试机队连接';
     } else if (runningHere) {
       simDot.dataset.state = 'ok';
       simLabel.textContent = '仿真场景已打开';
@@ -204,7 +227,8 @@
     await refreshStatus();
     const cfg = (lastStatus && lastStatus.config) || {};
     keyInput.value = '';
-    keyInput.placeholder = cfg.hasApiKey ? `已配置（${cfg.apiKeyMasked}），留空则保持不变` : '填写在线模型 API Key';
+    clearKey.checked = keyInput.disabled = false;
+    keyInput.placeholder = cfg.hasApiKey ? `已配置（${cfg.apiKeyMasked}），同一服务可留空，换服务须重新填写` : '填写在线模型 API Key';
     urlInput.value = cfg.baseUrl || 'https://maas.qianwenaiapi.com/compatible-mode/v1';
     modelInput.value = cfg.model || 'qwen3.8-flash';
     visionInput.value = cfg.visionModel || '';
@@ -221,6 +245,7 @@
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'X-UAV-Desktop': '1'},
         body: JSON.stringify({
+          clearKey: clearKey.checked,
           apiKey: keyInput.value.trim(),
           baseUrl: urlInput.value.trim(),
           model: modelInput.value.trim(),
